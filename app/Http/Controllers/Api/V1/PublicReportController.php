@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Helpers\AConnect;
+use App\Helpers\AnonymousTokenHelper;
 use App\Helpers\ExifHelper;
 use App\Helpers\SlaCalculator;
 use App\Http\Controllers\Controller;
@@ -12,7 +13,6 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
-use Illuminate\Support\Str;
 
 class PublicReportController extends Controller
 {
@@ -183,10 +183,10 @@ class PublicReportController extends Controller
 
             $anonymousToken = null;
             if ($data['identity_mode'] === 'ANONYMOUS') {
-                $anonymousToken = Str::upper(Str::random(12));
+                $anonymousToken = AnonymousTokenHelper::generate();
                 DB::table('anonymous_report_tokens')->insert([
                     'report_id' => $reportId,
-                    'token_hash' => hash('sha256', $anonymousToken),
+                    'token_hash' => AnonymousTokenHelper::hash($anonymousToken),
                     'expires_at' => $now->copy()->addMonths(6),
                     'created_at' => $now,
                     'updated_at' => $now,

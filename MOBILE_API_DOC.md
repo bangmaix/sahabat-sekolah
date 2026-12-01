@@ -1,752 +1,1406 @@
-# Dokumentasi API Mobile Sahabat Sekolah (v1)
+# Dokumentasi API Sahabat Sekolah (v1)
 
-> Dokumentasi ini juga tersedia di [docs/mobile-api.md](file:///d:/DATA%20UUM/Project/www/sahabat-sekolah/docs/mobile-api.md).
-
-Dokumentasi ini ditujukan bagi pengembang aplikasi mobile (Android / iOS / Flutter / React Native) untuk mengintegrasikan seluruh fitur platform **Sahabat Sekolah**, mencakup:
-1. **Publik & Pelapor**: Pengaduan perundungan (Anonim, Rahasia, Terbuka), pelacakan laporan, dan saluran komunikasi anonim 2 arah.
-2. **Pihak Sekolah (Guru BK & Kepala Sekolah)**: Autentikasi, ringkasan dashboard & statistik, manajemen kasus & aksi penanganan, pelibatan orang tua & pihak terlibat, notifikasi, serta pencatatan prestasi siswa.
+Dokumentasi lengkap seluruh endpoint REST API platform **Sahabat Sekolah** yang didefinisikan pada file `routes/api.php`. Seluruh endpoint menggunakan prefix base URL `/api/v1`.
 
 ---
 
-## 1. Arsitektur, Pengamanan & Standar Request / Response
+## Informasi Umum & Standar Header
 
-### 1.1. Base URL & Transport Security
+### Base URL
 ```http
-https://sahabatsekolah.example.com/api/v1
+https://<domain-aplikasi>/api/v1
 ```
-*(Seluruh komunikasi API wajib menggunakan protokol HTTPS terenkripsi TLS 1.2+ untuk mencegah penyadapan data di jaringan publik / sekolah)*
 
-### 1.2. Format Header Standar
-Untuk semua request:
-```http
-Accept: application/json
-Content-Type: application/json
-```
-*(Khusus endpoint unggah file gambar/dokumen, gunakan `Content-Type: multipart/form-data`)*
+### Format Header
+* **Akses Publik**:
+  ```http
+  Accept: application/json
+  Content-Type: application/json
+  ```
+  *(Gunakan `Content-Type: multipart/form-data` jika request menyertakan unggahan file).*
 
-Untuk endpoint yang membutuhkan autentikasi pihak sekolah:
-```http
-Authorization: Bearer <TOKEN_ANDA>
-```
+* **Akses Terproteksi (Guru BK / Kepala Sekolah)**:
+  ```http
+  Accept: application/json
+  Content-Type: application/json
+  Authorization: Bearer <TOKEN_ANDA>
+  ```
 
 ---
 
-### 1.3. Sistem Pengamanan API (Security Mechanisms)
-API Sahabat Sekolah menerapkan arsitektur pengamanan berlapis (*Defense-in-Depth*) untuk menjamin kerahasiaan identitas siswa dan integritas data penanganan kasus:
-
-#### A. Pengamanan Autentikasi Pihak Sekolah (Guru BK & Kepala Sekolah)
-1. **Bearer Token Authentication**:
-   - Seluruh endpoint manajemen kasus, dashboard, notifikasi, dan data siswa diproteksi oleh middleware [`RequireApiToken`](file:///d:/DATA%20UUM/Project/www/sahabat-sekolah/app/Http/Middleware/RequireApiToken.php).
-   - Pengguna wajib menyertakan header `Authorization: Bearer <TOKEN>`.
-2. **Kriptografi Token (SHA-256 Hashing)**:
-   - Server tidak pernah menyimpan token dalam bentuk teks polos (*plaintext*).
-   - Token di-hash menggunakan algoritma `SHA-256` sebelum dicocokkan ke database (`api_tokens.token_hash`), sehingga jika terjadi kebocoran database, token tidak dapat dibaca oleh pihak lain.
-3. **Masa Berlaku & Pencabutan Token (Token Expiration & Revocation)**:
-   - Token memiliki masa berlaku (`expires_at`) dan mencatat waktu akses terakhir (`last_used_at`).
-   - Token dapat langsung dibatalkan/dihapus seketika saat pengguna melakukan logout via endpoint `POST /api/v1/auth/logout`.
-4. **Isolasi Data Sekolah (Multi-Tenant NPSN Scoping)**:
-   - Setiap token secara ketat terikat dengan `school_npsn` akun pengguna.
-   - Server secara otomatis memfilter query database (`scopedCase()`). Guru BK atau Kepala Sekolah dari suatu sekolah **mustahil dapat melihat, mengedit, atau mengakses kasus dari sekolah lain**.
-5. **Role-Based Access Control (RBAC)**:
-   - Terdapat pemisahan hak akses antara Guru BK (`COUNSELOR`), Kepala Sekolah (`PRINCIPAL`), dan Admin (`ADMIN`).
-
-#### B. Pengamanan Pelapor & Pelaporan Publik (Perlindungan Korban/Saksi)
-1. **Anonymous Token Shielding**:
-   - Siswa atau saksi yang memilih mode `ANONYMOUS` tidak perlu membuat akun/password, sehingga tidak meninggalkan jejak identitas pribadi (email/nomor HP).
-   - Sistem menerbitkan `anonymous_token` acak berkekuatan tinggi (12 karakter alfanumerik) yang menjadi satu-satunya kunci kriptografis untuk pelacakan laporan dan ruang chat 2 arah dengan Guru BK.
-2. **Penyamaran Identitas Otomatis (Data Masking)**:
-   - Pada semua respon API detail kasus untuk laporan bertipe `ANONYMOUS`, backend secara otomatis menyamarkan nama pelapor (`reporter_name: "Anonim (Disamarkan)"`) dan menghapus kontak (`reporter_contact: null`).
-3. **Proteksi Saluran Pesan Anonim (Anonymous Channel Protection)**:
-   - Komunikasi obrolan anonim hanya dapat diakses melalui URL unik bertoken (`/api/v1/public/anonymous/{token}/messages`), sehingga pihak luar tidak dapat mengintip atau menyusup ke obrolan.
-4. **Proteksi Unggahan Berkas (Secure File Upload)**:
-   - Unggahan berkas bukti dan dokumen resolusi divalidasi dengan whitelist MIME type (`jpg`, `jpeg`, `png`, `pdf`, `mp4`, `docx`) dan ukuran maksimal 10MB.
-   - Berkas disimpan di storage privat yang terproteksi dan tidak dapat mengeksekusi skrip berbahaya.
-
-#### C. Proteksi Serangan Jaringan (Abuse & Brute-Force Prevention)
-1. **Rate Limiting**: Endpoint login dan pengaduan publik dilindungi pembatasan frekuensi request untuk mencegah serangan brute-force kata sandi dan spamming bot.
-2. **Validasi Input Terpusat (Form Validation)**: Seluruh input divalidasi ketat (HTTP 422) sebelum diproses oleh database untuk mencegah serangan injeksi (SQLi / XSS).
-
----
-
-### Struktur Respons Standar (Response Envelope)
-
-#### 1. Respons Berhasil (`HTTP 200 / 201`)
-```json
-{
-  "success": true,
-  "message": "Pesan deskripsi jika relevan (opsional)",
-  "data": {
-    ...
-  },
-  "meta": {
-    "total": 50,
-    "page": 1,
-    "per_page": 15,
-    "last_page": 4
-  }
-}
-```
-
-#### 2. Respons Validasi Gagal (`HTTP 422 Unprocessable Content`)
-```json
-{
-  "success": false,
-  "message": "Data yang dikirim tidak valid.",
-  "errors": {
-    "category": [
-      "Kategori perundungan wajib dipilih."
-    ],
-    "description": [
-      "Deskripsi laporan minimal 10 karakter."
-    ]
-  }
-}
-```
-
-#### 3. Respons Tidak Terautentikasi / Token Kedaluwarsa (`HTTP 401 Unauthorized`)
-```json
-{
-  "success": false,
-  "message": "Token tidak valid atau telah kedaluwarsa. Silakan login kembali."
-}
-```
-
-#### 4. Respons Dilarang Akses (`HTTP 403 Forbidden`)
-```json
-{
-  "success": false,
-  "message": "Anda tidak memiliki hak akses untuk tindakan ini."
-}
-```
-
-#### 5. Data Tidak Ditemukan (`HTTP 404 Not Found`)
-```json
-{
-  "success": false,
-  "message": "Kasus tidak ditemukan atau berada di luar sekolah Anda."
-}
-```
+## Daftar Isi
+1. [Public Endpoints (Tanpa Token)](#1-public-endpoints-tanpa-token)
+   - [GET /api/v1/public/schools](#11-get-apiv1publicschools)
+   - [GET /api/v1/public/categories](#12-get-apiv1publiccategories)
+   - [POST /api/v1/public/reports](#13-post-apiv1publicreports)
+   - [POST /api/v1/public/reports/track](#14-post-apiv1publicreportstrack)
+   - [GET /api/v1/public/anonymous/{token}/messages](#15-get-apiv1publicanonymoustokenmessages)
+   - [POST /api/v1/public/anonymous/{token}/messages](#16-post-apiv1publicanonymoustokenmessages)
+2. [Authentication Endpoints](#2-authentication-endpoints)
+   - [POST /api/v1/auth/login](#21-post-apiv1authlogin)
+   - [POST /api/v1/auth/logout](#22-post-apiv1authlogout)
+   - [POST /api/v1/auth/logout-all](#23-post-apiv1authlogout-all)
+   - [POST /api/v1/auth/change-password](#24-post-apiv1authchange-password)
+   - [POST /api/v1/auth/forgot-password](#25-post-apiv1authforgot-password)
+   - [POST /api/v1/auth/reset-password](#26-post-apiv1authreset-password)
+3. [User Profile](#3-user-profile)
+   - [GET /api/v1/me](#31-get-apiv1me)
+4. [Dashboard & Analytics](#4-dashboard--analytics)
+   - [GET /api/v1/dashboard](#41-get-apiv1dashboard)
+   - [GET /api/v1/dashboard/principal](#42-get-apiv1dashboardprincipal)
+   - [GET /api/v1/statistics](#43-get-apiv1statistics)
+5. [Case Management (Manajemen Kasus)](#5-case-management-manajemen-kasus)
+   - [GET /api/v1/cases](#51-get-apiv1cases)
+   - [GET /api/v1/cases/{caseNumber}](#52-get-apiv1casescasenumber)
+   - [POST /api/v1/cases/{caseNumber}/actions](#53-post-apiv1casescasenumberactions)
+   - [POST /api/v1/cases/{caseNumber}/notes](#54-post-apiv1casescasenumbernotes)
+   - [POST /api/v1/cases/{caseNumber}/risk](#55-post-apiv1casescasenumberrisk)
+   - [POST /api/v1/cases/{caseNumber}/escalate](#56-post-apiv1casescasenumberescalate)
+   - [POST /api/v1/cases/{caseNumber}/reassign](#57-post-apiv1casescasenumberreassign)
+   - [POST /api/v1/cases/{caseNumber}/parent-involvement](#58-post-apiv1casescasenumberparent-involvement)
+   - [POST /api/v1/cases/{caseNumber}/participants](#59-post-apiv1casescasenumberparticipants)
+   - [POST /api/v1/cases/{caseNumber}/anonymous-reply](#510-post-apiv1casescasenumberanonymous-reply)
+   - [GET /api/v1/cases/{caseNumber}/documents/{documentType}/{id}](#511-get-apiv1casescasenumberdocumentsdocumenttypeid)
+6. [Notifications (Notifikasi)](#6-notifications-notifikasi)
+   - [GET /api/v1/notifications](#61-get-apiv1notifications)
+   - [POST /api/v1/notifications/{id}/read](#62-post-apiv1notificationsidread)
+   - [POST /api/v1/notifications/read-selected](#63-post-apiv1notificationsread-selected)
+   - [POST /api/v1/notifications/read-all](#64-post-apiv1notificationsread-all)
+7. [Student Achievements & Search (Prestasi & Siswa)](#7-student-achievements--search-prestasi--siswa)
+   - [GET /api/v1/achievements/categories](#71-get-apiv1achievementscategories)
+   - [GET /api/v1/achievements/student/{nisn}](#72-get-apiv1achievementsstudentnisn)
+   - [GET /api/v1/achievements](#73-get-apiv1achievements)
+   - [POST /api/v1/achievements](#74-post-apiv1achievements)
+   - [GET /api/v1/achievements/{id}](#75-get-apiv1achievementsid)
+   - [PUT|PATCH|POST /api/v1/achievements/{id}](#76-putpatchpost-apiv1achievementsid)
+   - [GET /api/v1/achievements/{id}/certificate](#77-get-apiv1achievementsidcertificate)
+   - [GET /api/v1/students/search](#78-get-apiv1studentssearch)
 
 ---
 
-## 2. Ringkasan Endpoint
+## 1. Public Endpoints (Tanpa Token)
 
-| Modul | Method | Endpoint | Akses | Keterangan |
-| :--- | :--- | :--- | :--- | :--- |
-| **Publik** | `GET` | `/public/schools` | Publik | Daftar sekolah (NPSN & nama sekolah) |
-| **Publik** | `GET` | `/public/categories` | Publik | Daftar kategori & subkategori perundungan |
-| **Publik** | `POST` | `/public/reports` | Publik | Kirim laporan pengaduan baru (Anonim / Rahasia / Terbuka) |
-| **Publik** | `POST` | `/public/reports/track` | Publik | Lacak status laporan via kode tiket atau token anonim |
-| **Publik** | `GET` | `/public/anonymous/{token}/messages` | Publik | Ambil riwayat chat anonim dengan Guru BK |
-| **Publik** | `POST` | `/public/anonymous/{token}/messages` | Publik | Kirim pesan dari pelapor anonim ke Guru BK |
-| **Auth** | `POST` | `/auth/login` | Publik | Login Guru BK / Kepala Sekolah (dapat token) |
-| **Auth** | `POST` | `/auth/logout` | Auth | Hapus token aktif / Logout |
-| **Auth** | `GET` | `/me` | Auth | Info profil dan role pengguna aktif |
-| **Auth** | `POST` | `/auth/forgot-password` | Publik | Kirim tautan reset kata sandi ke email |
-| **Auth** | `POST` | `/auth/reset-password` | Publik | Atur ulang kata sandi baru menggunakan token |
-| **Dashboard**| `GET` | `/dashboard` | Auth | Ringkasan metrik dashboard, SLA & kasus terbaru |
-| **Dashboard**| `GET` | `/dashboard/statistics` | Auth | Data agregasi statistik perundungan & tren |
-| **Kasus** | `GET` | `/cases` | Auth | Daftar kasus sekolah dengan filter dan pagination |
-| **Kasus** | `GET` | `/cases/{caseNumber}` | Auth | Detail kasus lengkap, dokumen, pihak terkait & log |
-| **Kasus** | `POST` | `/cases/{caseNumber}/actions` | Auth | Proses aksi penanganan kasus (ubah status, SLA, bukti) |
-| **Kasus** | `POST` | `/cases/{caseNumber}/notes` | Auth | Tambah catatan kasus / konseling mandiri |
-| **Kasus** | `POST` | `/cases/{caseNumber}/escalate` | Auth | Eskalasi kasus ke Kepala Sekolah |
-| **Kasus** | `POST` | `/cases/{caseNumber}/parent-involvement` | Auth | Catat atau perbarui pelibatan orang tua |
-| **Kasus** | `POST` | `/cases/{caseNumber}/participants` | Auth | Tambah korban/pelaku/saksi (auto-lookup NISN) |
-| **Kasus** | `POST` | `/cases/{caseNumber}/anonymous-reply` | Auth | Balas chat ke pelapor anonim |
-| **Notifikasi**| `GET` | `/notifications` | Auth | Daftar notifikasi masuk (terurut waktu terbaru) |
-| **Notifikasi**| `POST` | `/notifications/{id}/read` | Auth | Tandai 1 notifikasi telah dibaca |
-| **Notifikasi**| `POST` | `/notifications/read-selected` | Auth | Tandai notifikasi terpilih telah dibaca |
-| **Notifikasi**| `POST` | `/notifications/read-all` | Auth | Tandai semua notifikasi telah dibaca |
-| **Siswa** | `GET` | `/students/search` | Auth | Cari siswa sekolah berdasarkan nama / NISN |
-| **Prestasi** | `GET` | `/achievements` | Auth | Daftar catatan prestasi siswa sekolah |
-| **Prestasi** | `GET` | `/achievements/{id}` | Auth | Detail pencatatan prestasi siswa |
-| **Prestasi** | `POST` | `/achievements` | Auth | Simpan data pencapaian prestasi siswa baru |
+### 1.1. `GET /api/v1/public/schools`
+Mengambil daftar sekolah untuk opsi dropdown pemilihan sekolah pada formulir pengaduan.
 
----
-
-## 3. Detail Endpoint: Pengaduan Publik
-
-### 3.1. Daftar Sekolah
-Mengambil daftar sekolah yang terdaftar dalam sistem untuk pilihan pada dropdown pelapor.
-
-- **URL**: `GET /api/v1/public/schools`
-- **Akses**: Publik
-- **Contoh Response (`200 OK`)**:
+* **Controller**: `PublicReportController@schools`
+* **Autentikasi**: Tidak (Publik)
+* **Response `200 OK`**:
 ```json
 {
-  "success": true,
-  "data": [
-    {
-      "npsn": "10307412",
-      "name": "SMP Negeri 2 Bukittinggi",
-      "status": "NEGERI",
-      "total_students": 720
-    },
-    {
-      "npsn": "10307413",
-      "name": "SMP Negeri 1 Bukittinggi",
-      "status": "NEGERI",
-      "total_students": 850
-    }
-  ]
-}
-```
-
----
-
-### 3.2. Kategori Perundungan
-Mengambil taksonomi kategori perundungan beserta subkategori dan deskripsinya.
-
-- **URL**: `GET /api/v1/public/categories`
-- **Akses**: Publik
-- **Contoh Response (`200 OK`)**:
-```json
-{
-  "success": true,
-  "data": [
-    {
-      "id": 1,
-      "code": "PHYSICAL",
-      "name": "Perundungan Fisik",
-      "description": "Tindakan fisik yang menyebabkan rasa sakit atau intimidasi",
-      "status": true,
-      "subcategories": [
+    "success": true,
+    "data": [
         {
-          "id": 1,
-          "code": "PUSHING",
-          "name": "Mendorong atau menjegal",
-          "default_risk_level": "MEDIUM",
-          "risk_score": 35
+            "npsn": "10307412",
+            "nama_sekolah": "SMP NEGERI 1 BUKITTINGGI",
+            "jenjang": "SMP",
+            "alamat_jalan": "Jl. Jenderal Sudirman No. 1",
+            "status_sekolah": "NEGERI"
         },
         {
-          "id": 2,
-          "code": "HITTING",
-          "name": "Memukul atau menendang",
-          "default_risk_level": "HIGH",
-          "risk_score": 60
+            "npsn": "10307413",
+            "nama_sekolah": "SMP NEGERI 2 BUKITTINGGI",
+            "jenjang": "SMP",
+            "alamat_jalan": "Jl. Sudirman No. 10",
+            "status_sekolah": "NEGERI"
         }
-      ]
-    },
-    {
-      "id": 4,
-      "code": "CYBER",
-      "name": "Cyberbullying",
-      "description": "Perundungan melalui media digital",
-      "status": true,
-      "subcategories": [
+    ]
+}
+```
+
+---
+
+### 1.2. `GET /api/v1/public/categories`
+Mengambil taksonomi kategori perundungan beserta daftar subkategori aktif.
+
+* **Controller**: `PublicReportController@categories`
+* **Autentikasi**: Tidak (Publik)
+* **Response `200 OK`**:
+```json
+{
+    "success": true,
+    "data": [
         {
-          "id": 6,
-          "code": "DIGITAL_THREAT",
-          "name": "Ancaman digital",
-          "default_risk_level": "HIGH",
-          "risk_score": 60
+            "id": 1,
+            "code": "CYBER",
+            "name": "Cyberbullying",
+            "description": "Perundungan melalui media digital",
+            "status": true,
+            "subcategories": [
+                {
+                    "id": 1,
+                    "category_id": 1,
+                    "code": "DIGITAL_THREAT",
+                    "name": "Ancaman digital",
+                    "default_risk_level": "HIGH",
+                    "risk_score": 60,
+                    "status": true
+                }
+            ]
         }
-      ]
-    }
-  ]
-}
-```
-
----
-
-### 3.3. Kirim Pengaduan Baru (Submit Report)
-Digunakan oleh siswa, saksi, orang tua, atau warga sekolah untuk mengirim laporan pengaduan perundungan baru.
-
-- **URL**: `POST /api/v1/public/reports`
-- **Akses**: Publik
-- **Content-Type**: `multipart/form-data` (jika melampirkan file) atau `application/json`
-
-#### Parameter Body:
-| Field | Tipe | Wajib | Keterangan |
-| :--- | :--- | :--- | :--- |
-| `school_npsn` | string | **Ya** | NPSN Sekolah tujuan pengaduan |
-| `reporter_role` | string | **Ya** | Pilihan: `STUDENT`, `VICTIM`, `WITNESS`, `PARENT`, `TEACHER`, `OTHER` |
-| `identity_mode` | string | **Ya** | Pilihan: `ANONYMOUS`, `CONFIDENTIAL`, `OPEN` |
-| `reporter_name` | string | Kondisional | Wajib jika mode `OPEN` atau `CONFIDENTIAL` |
-| `reporter_contact`| string | Tidak | Kontak pelapor (nomor WhatsApp/telepon) |
-| `category` | string | **Ya** | Nama atau kode kategori perundungan (mis: `Cyberbullying`, `Perundungan Fisik`) |
-| `subcategory` | string | Tidak | Subkategori perundungan |
-| `description` | string | **Ya** | Uraian kronologi kejadian (min 10 karakter) |
-| `incident_date` | string (date) | Tidak | Tanggal peristiwa terjadi (`YYYY-MM-DD`) |
-| `incident_location`| string | Tidak | Lokasi kejadian (misal: "Kantin belakang", "Grup WhatsApp kelas") |
-| `attachments[]` | file[] | Tidak | Berkas bukti foto/dokumen (Maksimal 5 file, maks 10MB per file: jpg, jpeg, png, pdf, mp4) |
-
-#### Contoh Request (JSON Payload tanpa file):
-```json
-{
-  "school_npsn": "10307412",
-  "reporter_role": "STUDENT",
-  "identity_mode": "ANONYMOUS",
-  "category": "Cyberbullying",
-  "description": "Ada grup chat yang menyebarkan editan foto saya dan menjelek-jelekkan di media sosial.",
-  "incident_location": "Instagram & WhatsApp"
-}
-```
-
-#### Contoh Response (`201 Created` - Mode ANONYMOUS):
-```json
-{
-  "success": true,
-  "message": "Pengaduan Anda telah kami terima dengan aman.",
-  "data": {
-    "case_number": "SS-2026-000108",
-    "status": "PENDING_RESPONSE",
-    "identity_mode": "ANONYMOUS",
-    "category": "Cyberbullying",
-    "anonymous_token": "a1b2c3d4e5f6",
-    "anonymous_channel_url": "/api/v1/public/anonymous/a1b2c3d4e5f6/messages",
-    "note": "SIMPAN KODE INI DENGAN AMAN. Gunakan kode ini untuk memantau status atau bertukar pesan dengan Guru BK tanpa mengungkap identitas Anda."
-  }
-}
-```
-
----
-
-### 3.4. Lacak Pengaduan (Tracking)
-Melacak status terkini penanganan laporan berdasarkan nomor tiket (`case_number`) atau token anonim (`anonymous_token`).
-
-- **URL**: `POST /api/v1/public/reports/track`
-- **Akses**: Publik
-- **Body Request**:
-```json
-{
-  "tracking_code": "a1b2c3d4e5f6"
-}
-```
-*(Bisa diisi token anonim 12-karakter atau nomor tiket kasus seperti `SS-2026-000108`)*
-
-- **Contoh Response (`200 OK`)**:
-```json
-{
-  "success": true,
-  "data": {
-    "case_number": "SS-2026-000108",
-    "status": "UNDER_VERIFICATION",
-    "category": "Cyberbullying",
-    "is_anonymous": true,
-    "has_anonymous_channel": true,
-    "timeline": [
-      {
-        "status": "PENDING_RESPONSE",
-        "description": "Laporan berhasil diterima oleh sistem.",
-        "time": "2026-10-22 08:30:00"
-      },
-      {
-        "status": "UNDER_VERIFICATION",
-        "description": "Laporan sedang diverifikasi oleh Guru BK.",
-        "time": "2026-10-22 08:45:00"
-      }
     ]
-  }
 }
 ```
 
 ---
 
-### 3.5. Saluran Obrolan Anonim (Anonymous Channel)
+### 1.3. `POST /api/v1/public/reports`
+Mengirimkan pengaduan perundungan baru dari masyarakat/siswa (bisa Anonim, Rahasia, atau Terbuka).
 
-#### A. Mengambil Daftar Pesan Chat
-- **URL**: `GET /api/v1/public/anonymous/{token}/messages`
-- **Akses**: Publik (dengan token pelapor)
-- **Contoh Response (`200 OK`)**:
+* **Controller**: `PublicReportController@createReport`
+* **Autentikasi**: Tidak (Publik)
+* **Content-Type**: `multipart/form-data` atau `application/json`
+* **Request Body**:
+  * `school_npsn` (string, required): NPSN sekolah tempat kejadian.
+  * `reporter_role` (string, required): `VICTIM` | `WITNESS` | `PARENT` | `TEACHER` | `STUDENT` | `OTHER`.
+  * `identity_mode` (string, required): `ANONYMOUS` | `CONFIDENTIAL` | `IDENTIFIED`.
+  * `reporter_name` (string, required_unless identity_mode ANONYMOUS): Nama pelapor.
+  * `reporter_contact` (string, optional): No HP/WhatsApp pelapor.
+  * `category` (string, required): Kategori kejadian perundungan.
+  * `subcategory` (string, required): Subkategori / bentuk spesifik perundungan.
+  * `description` (string, required, min:10, max:5000): Cerita kronologi kejadian.
+  * `evidences[]` (file[], optional, max:5 file, max:10MB per file: jpg, jpeg, png, webp, pdf, doc, docx, mp4, mov).
+* **Response `201 Created`**:
 ```json
 {
-  "success": true,
-  "data": {
-    "case_number": "SS-2026-000108",
-    "status": "UNDER_VERIFICATION",
-    "messages": [
-      {
-        "id": 1,
-        "sender": "REPORTER",
-        "message": "Halo Bu Guru BK, saya sangat takut pergi ke sekolah.",
-        "created_at": "2026-10-22T08:35:10+07:00"
-      },
-      {
-        "id": 2,
-        "sender": "COUNSELOR",
-        "message": "Halo Nak, tenang ya. Identitas kamu aman bersama kami. Apakah kamu memiliki tangkapan layarnya?",
-        "created_at": "2026-10-22T08:40:22+07:00"
-      }
-    ]
-  }
-}
-```
-
-#### B. Mengirim Pesan dari Pelapor ke Guru BK
-- **URL**: `POST /api/v1/public/anonymous/{token}/messages`
-- **Akses**: Publik (dengan token pelapor)
-- **Body Request**:
-```json
-{
-  "message": "Iya bu, nanti saya kirimkan buktinya."
-}
-```
-- **Contoh Response (`201 Created`)**:
-```json
-{
-  "success": true,
-  "message": "Pesan Anda berhasil dikirim ke Guru BK.",
-  "data": {
-    "id": 3,
-    "sender": "REPORTER",
-    "message": "Iya bu, nanti saya kirimkan buktinya.",
-    "created_at": "2026-10-22T08:42:00+07:00"
-  }
-}
-```
-
----
-
-## 4. Detail Endpoint: Autentikasi Pihak Sekolah
-
-### 4.1. Login Guru BK / Kepala Sekolah
-Mengautentikasi pengguna dan mengembalikan token API (Bearer).
-
-- **URL**: `POST /api/v1/auth/login`
-- **Akses**: Publik
-- **Body Request**:
-```json
-{
-  "email": "guru.bk@smpn2bukittinggi.sch.id",
-  "password": "password123",
-  "device_name": "Xiaomi Redmi Note 13 (Android 14)"
-}
-```
-
-- **Contoh Response (`200 OK`)**:
-```json
-{
-  "success": true,
-  "message": "Login berhasil.",
-  "data": {
-    "token": "4f89d31a5b8824e4d5885fbe7c...",
-    "token_type": "Bearer",
-    "user": {
-      "id": 5,
-      "name": "Ratna Sari, S.Pd",
-      "email": "guru.bk@smpn2bukittinggi.sch.id",
-      "role": "COUNSELOR",
-      "school_npsn": "10307412",
-      "school_name": "SMP Negeri 2 Bukittinggi"
-    }
-  }
-}
-```
-
----
-
-### 4.2. Profil Pengguna Aktif (Me)
-- **URL**: `GET /api/v1/me`
-- **Akses**: Membutuhkan `Authorization: Bearer <TOKEN>`
-- **Contoh Response (`200 OK`)**:
-```json
-{
-  "success": true,
-  "data": {
-    "id": 5,
-    "name": "Ratna Sari, S.Pd",
-    "email": "guru.bk@smpn2bukittinggi.sch.id",
-    "role": "COUNSELOR",
-    "school_npsn": "10307412",
-    "school_name": "SMP Negeri 2 Bukittinggi"
-  }
-}
-```
-
----
-
-### 4.3. Logout
-- **URL**: `POST /api/v1/auth/logout`
-- **Akses**: Membutuhkan `Authorization: Bearer <TOKEN>`
-- **Contoh Response (`200 OK`)**:
-```json
-{
-  "success": true,
-  "message": "Logout berhasil. Token telah dicabut."
-}
-```
-
----
-
-### 4.4. Minta Tautan Reset Kata Sandi (Forgot Password)
-Mengirimkan tautan reset kata sandi ke alamat email terdaftar melalui antrean pengiriman email (Laravel Queue).
-
-- **URL**: `POST /api/v1/auth/forgot-password`
-- **Akses**: Publik
-- **Body Request**:
-```json
-{
-  "email": "guru.bk@smpn2bukittinggi.sch.id"
-}
-```
-- **Contoh Response (`200 OK`)**:
-```json
-{
-  "success": true,
-  "message": "Jika alamat email terdaftar, tautan reset password telah dikirimkan ke email Anda."
-}
-```
-
----
-
-### 4.5. Atur Ulang Kata Sandi (Reset Password)
-Mengubah kata sandi akun dengan token verifikasi yang diterima melalui email (masa berlaku 60 menit).
-
-- **URL**: `POST /api/v1/auth/reset-password`
-- **Akses**: Publik
-- **Body Request**:
-```json
-{
-  "email": "guru.bk@smpn2bukittinggi.sch.id",
-  "token": "64_karakter_token_dari_email",
-  "password": "PasswordBaru123#",
-  "password_confirmation": "PasswordBaru123#"
-}
-```
-- **Contoh Response (`200 OK`)**:
-```json
-{
-  "success": true,
-  "message": "Kata sandi berhasil diperbarui. Silakan login kembali dengan kata sandi baru Anda."
-}
-```
-
----
-
-## 5. Detail Endpoint: Dashboard & Analitik
-
-### 5.1. Dashboard Overview
-- **URL**: `GET /api/v1/dashboard`
-- **Akses**: Membutuhkan `Authorization: Bearer <TOKEN>`
-- **Contoh Response (`200 OK`)**:
-```json
-{
-  "success": true,
-  "data": {
-    "school": {
-      "npsn": "10307412",
-      "name": "SMP Negeri 2 Bukittinggi"
-    },
-    "counts": {
-      "total_cases": 24,
-      "active_cases": 5,
-      "resolved_cases": 18,
-      "critical_risk_cases": 1,
-      "unread_notifications": 3
-    },
-    "sla": {
-      "compliance_rate": 91.6,
-      "breached_count": 2,
-      "average_response_hours": 3.4
-    },
-    "categories": [
-      { "name": "Cyberbullying", "total": 10 },
-      { "name": "Perundungan Fisik", "total": 8 },
-      { "name": "Perundungan Verbal", "total": 6 }
-    ],
-    "recent_cases": [
-      {
+    "success": true,
+    "message": "Laporan berhasil dibuat. Terima kasih telah berani bersuara!",
+    "data": {
         "case_number": "SS-2026-000108",
+        "report_number": "SS-2026-000108",
+        "identity_mode": "ANONYMOUS",
         "category": "Cyberbullying",
         "risk_level": "HIGH",
+        "status": "PENDING_RESPONSE",
+        "anonymous_token": "A1B2C3D4E5F6",
+        "submitted_at": "2026-11-27T10:00:00.000000Z",
+        "target_response_hours": 24,
+        "evidences_count": 1
+    }
+}
+```
+*(Catatan: `anonymous_token` hanya dikembalikan jika `identity_mode` adalah `ANONYMOUS`).*
+
+---
+
+### 1.4. `POST /api/v1/public/reports/track`
+Melacak progres penanganan laporan menggunakan kode tiket laporan (`case_number`) atau token anonim (`anonymous_token`).
+
+* **Controller**: `PublicReportController@trackReport`
+* **Autentikasi**: Tidak (Publik)
+* **Request Body**:
+  ```json
+  {
+      "tracking_code": "A1B2C3D4E5F6"
+  }
+  ```
+* **Response `200 OK` (Pencarian via Token Anonim)**:
+```json
+{
+    "success": true,
+    "data": {
+        "case_number": "SS-2026-000108",
+        "category": "Cyberbullying",
         "status": "UNDER_VERIFICATION",
-        "created_at": "2026-10-22 08:30:00"
-      }
-    ]
-  }
+        "status_label": "Dalam Verifikasi",
+        "submitted_at": "2026-11-27 10:00:00",
+        "is_anonymous": true,
+        "has_active_channel": true
+    }
+}
+```
+* **Response `200 OK` (Pencarian via Nomor Kasus)**:
+```json
+{
+    "success": true,
+    "data": {
+        "case_number": "SS-2026-000108",
+        "category": "Cyberbullying",
+        "status": "PENDING_RESPONSE",
+        "status_label": "Menunggu Respons Awal",
+        "submitted_at": "2026-11-27 10:00:00",
+        "is_anonymous": false
+    }
 }
 ```
 
 ---
 
-### 5.2. Statistik Analitik Lanjutan
-- **URL**: `GET /api/v1/dashboard/statistics`
-- **Akses**: Membutuhkan `Authorization: Bearer <TOKEN>`
-- **Query Parameter (Opsional)**: `start_date`, `end_date`
-- **Contoh Response (`200 OK`)**:
+### 1.5. `GET /api/v1/public/anonymous/{token}/messages`
+Mengambil riwayat percakapan dua arah antara pelapor anonim dan Guru BK.
+
+* **Controller**: `PublicReportController@anonymousMessages`
+* **Autentikasi**: Tidak (Validasi via Token pada URL)
+* **Response `200 OK`**:
 ```json
 {
-  "success": true,
-  "data": {
-    "monthly_trend": [
-      { "month": "2026-08", "total": 7 },
-      { "month": "2026-09", "total": 11 },
-      { "month": "2026-10", "total": 6 }
+    "success": true,
+    "data": {
+        "case_number": "SS-2026-000108",
+        "messages": [
+            {
+                "id": 1,
+                "sender_type": "REPORTER",
+                "message": "Halo Bu Guru BK, saya sangat takut pergi ke sekolah.",
+                "created_at": "2026-11-27 10:05:00"
+            },
+            {
+                "id": 2,
+                "sender_type": "COUNSELOR",
+                "message": "Tenang ya Nak, identitas kamu aman bersama kami.",
+                "created_at": "2026-11-27 10:15:00"
+            }
+        ]
+    }
+}
+```
+
+---
+
+### 1.6. `POST /api/v1/public/anonymous/{token}/messages`
+Mengirimkan pesan balasan atau informasi tambahan dari pelapor anonim ke Guru BK.
+
+* **Controller**: `PublicReportController@sendAnonymousMessage`
+* **Autentikasi**: Tidak (Validasi via Token pada URL)
+* **Request Body**:
+  ```json
+  {
+      "message": "Ini bukti tangkapan layar akun media sosialnya bu."
+  }
+  ```
+* **Response `201 Created`**:
+```json
+{
+    "success": true,
+    "message": "Pesan berhasil dikirim.",
+    "data": {
+        "id": 3,
+        "sender_type": "REPORTER",
+        "message": "Ini bukti tangkapan layar akun media sosialnya bu.",
+        "created_at": "2026-11-27T10:20:00.000000Z"
+    }
+}
+```
+
+---
+
+## 2. Authentication Endpoints
+
+### 2.1. `POST /api/v1/auth/login`
+Autentikasi akun Guru BK atau Kepala Sekolah dan menerbitkan Bearer Token (berlaku 30 hari).
+
+* **Controller**: `AuthController@login`
+* **Middleware**: `throttle:5,1`
+* **Request Body**:
+  ```json
+  {
+      "email": "guru.bk@school.test",
+      "password": "password123"
+  }
+  ```
+* **Response `200 OK`**:
+```json
+{
+    "success": true,
+    "message": "Login berhasil.",
+    "data": {
+        "token": "4f89d31a5b8824e4d5885fbe7c8702abcdef1234567890abcdef12345678901234",
+        "token_type": "Bearer",
+        "expires_at": "2026-12-27T10:00:00.000000Z",
+        "user": {
+            "id": 5,
+            "name": "Ratna Sari, S.Pd",
+            "email": "guru.bk@school.test",
+            "role": "COUNSELOR",
+            "school_npsn": "10307412",
+            "school_name": "SMP Negeri 1 Bukittinggi"
+        }
+    }
+}
+```
+
+---
+
+### 2.2. `POST /api/v1/auth/logout`
+Mencabut (*revoke*) token Bearer yang sedang digunakan pada perangkat saat ini.
+
+* **Controller**: `AuthController@logout`
+* **Middleware**: `api.token`
+* **Header**: `Authorization: Bearer <TOKEN>`
+* **Response `200 OK`**:
+```json
+{
+    "success": true,
+    "message": "Berhasil logout."
+}
+```
+
+---
+
+### 2.3. `POST /api/v1/auth/logout-all`
+Mencabut seluruh sesi dan Bearer token yang aktif di semua perangkat milik pengguna tersebut.
+
+* **Controller**: `AuthController@logoutAll`
+* **Middleware**: `api.token`
+* **Header**: `Authorization: Bearer <TOKEN>`
+* **Response `200 OK`**:
+```json
+{
+    "success": true,
+    "message": "Berhasil logout dari semua perangkat."
+}
+```
+
+---
+
+### 2.4. `POST /api/v1/auth/change-password`
+Memperbarui kata sandi akun pengguna yang sedang login.
+
+* **Controller**: `AuthController@changePassword`
+* **Middleware**: `api.token`, `throttle:5,1`
+* **Header**: `Authorization: Bearer <TOKEN>`
+* **Request Body**:
+  ```json
+  {
+      "current_password": "password123",
+      "new_password": "newpassword123#",
+      "new_password_confirmation": "newpassword123#"
+  }
+  ```
+* **Response `200 OK`**:
+```json
+{
+    "success": true,
+    "message": "Kata sandi berhasil diperbarui."
+}
+```
+
+---
+
+### 2.5. `POST /api/v1/auth/forgot-password`
+Mengirimkan tautan reset kata sandi ke alamat email pengguna terdaftar.
+
+* **Controller**: `AuthController@forgotPassword`
+* **Middleware**: `throttle:5,1`
+* **Request Body**:
+  ```json
+  {
+      "email": "guru.bk@school.test"
+  }
+  ```
+* **Response `200 OK`**:
+```json
+{
+    "success": true,
+    "message": "Jika alamat email terdaftar, tautan reset password telah dikirimkan ke email Anda."
+}
+```
+
+---
+
+### 2.6. `POST /api/v1/auth/reset-password`
+Mereset kata sandi menggunakan token verifikasi yang dikirimkan ke email (berlaku 60 menit).
+
+* **Controller**: `AuthController@resetPassword`
+* **Middleware**: `throttle:5,1`
+* **Request Body**:
+  ```json
+  {
+      "token": "64_karakter_token_dari_email",
+      "email": "guru.bk@school.test",
+      "password": "PasswordBaru123#",
+      "password_confirmation": "PasswordBaru123#"
+  }
+  ```
+* **Response `200 OK`**:
+```json
+{
+    "success": true,
+    "message": "Kata sandi berhasil diperbarui. Silakan login kembali dengan kata sandi baru Anda."
+}
+```
+
+---
+
+## 3. User Profile
+
+### 3.1. `GET /api/v1/me`
+Mengambil informasi detail akun dan sekolah dari pengguna yang sedang terautentikasi.
+
+* **Controller**: `AuthController@me`
+* **Middleware**: `api.token`
+* **Header**: `Authorization: Bearer <TOKEN>`
+* **Response `200 OK`**:
+```json
+{
+    "success": true,
+    "data": {
+        "id": 5,
+        "name": "Ratna Sari, S.Pd",
+        "email": "guru.bk@school.test",
+        "role": "COUNSELOR",
+        "school_npsn": "10307412",
+        "school_name": "SMP Negeri 1 Bukittinggi"
+    }
+}
+```
+
+---
+
+## 4. Dashboard & Analytics
+
+### 4.1. `GET /api/v1/dashboard`
+Ringkasan metrik statistik kasus, peringatan SLA, distribusi kategori, dan 5 kasus terkini untuk Guru BK / Pihak Sekolah.
+
+* **Controller**: `DashboardController@overview`
+* **Middleware**: `api.token`
+* **Header**: `Authorization: Bearer <TOKEN>`
+* **Response `200 OK`**:
+```json
+{
+    "success": true,
+    "data": {
+        "counts": {
+            "total": 24,
+            "pending_response": 2,
+            "under_verification": 4,
+            "in_handling": 5,
+            "resolved": 11,
+            "closed": 2,
+            "active_cases": 11
+        },
+        "sla": {
+            "overdue": 1,
+            "warning": 2
+        },
+        "categories": [
+            {
+                "category": "Cyberbullying",
+                "count": 10
+            },
+            {
+                "category": "Perundungan Fisik",
+                "count": 8
+            },
+            {
+                "category": "Perundungan Verbal",
+                "count": 6
+            }
+        ],
+        "recent_cases": [
+            {
+                "id": 14,
+                "case_number": "SS-2026-000108",
+                "category": "Cyberbullying",
+                "risk_level": "HIGH",
+                "status": "UNDER_VERIFICATION",
+                "created_at": "2026-11-27 08:30:00",
+                "sla_status": "ON_TIME",
+                "response_deadline": "2026-11-28 08:30:00"
+            }
+        ]
+    }
+}
+```
+
+---
+
+### 4.2. `GET /api/v1/dashboard/principal`
+Dasbor monitoring khusus Kepala Sekolah untuk memantau performa Guru BK, kasus eskalasi, dan alert SLA.
+
+* **Controller**: `DashboardController@principalMonitoring`
+* **Middleware**: `api.token`
+* **Header**: `Authorization: Bearer <TOKEN>`
+* **Response `200 OK`**:
+```json
+{
+    "success": true,
+    "data": {
+        "overview": {
+            "total_cases": 24,
+            "active_cases": 11,
+            "resolved_cases": 13,
+            "high_risk_cases": 6,
+            "escalated_cases": 3,
+            "sla_overdue_cases": 1,
+            "sla_warning_cases": 2
+        },
+        "counselor_workload": [
+            {
+                "counselor_name": "Ratna Sari, S.Pd",
+                "active_cases": 6
+            },
+            {
+                "counselor_name": "Ahmad Fauzi, S.Pd",
+                "active_cases": 5
+            }
+        ],
+        "recent_escalations": [
+            {
+                "case_number": "SS-2026-000108",
+                "category": "Cyberbullying",
+                "risk_level": "CRITICAL",
+                "status": "IN_HANDLING",
+                "escalation_type": "MANUAL",
+                "reason": "Ancaman menyangkut keselamatan fisik korban",
+                "escalated_by": "Ratna Sari, S.Pd",
+                "created_at": "2026-11-27 09:00:00"
+            }
+        ],
+        "sla_alerts": [
+            {
+                "case_number": "SS-2026-000107",
+                "category": "Perundungan Fisik",
+                "risk_level": "HIGH",
+                "status": "PENDING_RESPONSE",
+                "assigned_to": "Ratna Sari, S.Pd",
+                "sla_status": "WARNING",
+                "response_deadline": "2026-11-27 14:00:00"
+            }
+        ]
+    }
+}
+```
+
+---
+
+### 4.3. `GET /api/v1/statistics`
+Data analitik mendalam untuk visualisasi grafik (distribusi risiko, status kasus, tren bulanan, dan rasio kepatuhan SLA).
+
+* **Controller**: `DashboardController@statistics`
+* **Middleware**: `api.token`
+* **Header**: `Authorization: Bearer <TOKEN>`
+* **Response `200 OK`**:
+```json
+{
+    "success": true,
+    "data": {
+        "risk_distribution": {
+            "LOW": 4,
+            "MEDIUM": 12,
+            "HIGH": 7,
+            "CRITICAL": 1
+        },
+        "status_distribution": {
+            "PENDING_RESPONSE": 2,
+            "UNDER_VERIFICATION": 4,
+            "IN_HANDLING": 5,
+            "RESOLVED": 11,
+            "CLOSED": 2
+        },
+        "monthly_trend": [
+            {
+                "month": "2026-09",
+                "count": 7
+            },
+            {
+                "month": "2026-10",
+                "count": 11
+            },
+            {
+                "month": "2026-11",
+                "count": 6
+            }
+        ],
+        "sla_compliance_rate": 92.5
+    }
+}
+```
+
+---
+
+## 5. Case Management (Manajemen Kasus)
+
+### 5.1. `GET /api/v1/cases`
+Mengambil daftar kasus perundungan di sekolah terdaftar dengan filter dan paginasi.
+
+* **Controller**: `CaseController@index`
+* **Middleware**: `api.token`
+* **Query Parameters**:
+  * `status` (string, optional): `PENDING_RESPONSE` | `UNDER_VERIFICATION` | `IN_HANDLING` | `RESOLVED` | `CLOSED`.
+  * `risk_level` (string, optional): `LOW` | `MEDIUM` | `HIGH` | `CRITICAL`.
+  * `search` (string, optional): Pencarian berdasarkan nomor kasus, deskripsi, atau kategori.
+  * `per_page` (integer, optional, default: 15, max: 100).
+* **Response `200 OK`**:
+```json
+{
+    "success": true,
+    "data": [
+        {
+            "id": 14,
+            "case_number": "SS-2026-000108",
+            "category": "Cyberbullying",
+            "risk_level": "HIGH",
+            "status": "UNDER_VERIFICATION",
+            "assigned_to": "Ratna Sari, S.Pd",
+            "opened_at": "2026-11-27 08:30:00",
+            "created_at": "2026-11-27 08:30:00",
+            "updated_at": "2026-11-27 09:15:00",
+            "reporter_role": "VICTIM",
+            "identity_mode": "CONFIDENTIAL",
+            "description": "Kronologi kejadian perundungan di media sosial...",
+            "sla_status": "ON_TIME",
+            "response_deadline": "2026-11-28 08:30:00",
+            "initial_response_at": "2026-11-27 09:00:00",
+            "resolution_status": "ON_TIME",
+            "resolution_deadline": "2026-12-11 09:00:00"
+        }
     ],
-    "risk_distribution": {
-      "LOW": 4,
-      "MEDIUM": 12,
-      "HIGH": 7,
-      "CRITICAL": 1
-    },
-    "status_distribution": {
-      "PENDING_RESPONSE": 1,
-      "UNDER_VERIFICATION": 2,
-      "IN_HANDLING": 2,
-      "RESOLVED": 15,
-      "CLOSED": 4
+    "meta": {
+        "current_page": 1,
+        "last_page": 1,
+        "per_page": 15,
+        "total": 1
     }
-  }
 }
 ```
 
 ---
 
-## 6. Detail Endpoint: Kasus Perundungan
+### 5.2. `GET /api/v1/cases/{caseNumber}`
+Detail lengkap kasus mencakup data pelapor, SLA, riwayat status, tindakan, catatan internal, berkas bukti, dokumen resolusi, pelibatan orang tua, pihak yang terlibat, dan pesan anonim.
 
-### 6.1. Daftar Kasus (List Cases)
-- **URL**: `GET /api/v1/cases`
-- **Akses**: Membutuhkan `Authorization: Bearer <TOKEN>`
-- **Query Parameter (Opsional)**: `search`, `status`, `risk_level`, `category`, `identity_mode`, `per_page`, `page`
-- **Contoh Response (`200 OK`)**:
+* **Controller**: `CaseController@show`
+* **Middleware**: `api.token`
+* **Response `200 OK`**:
 ```json
 {
-  "success": true,
-  "data": [
-    {
-      "id": 14,
-      "case_number": "SS-2026-000108",
-      "category": "Cyberbullying",
-      "risk_level": "HIGH",
-      "status": "UNDER_VERIFICATION",
-      "identity_mode": "ANONYMOUS",
-      "reporter_name": "Anonim (Disamarkan)",
-      "opened_at": "2026-10-22 08:30:00",
-      "response_status": "COMPLIED",
-      "resolution_status": "ON_TRACK",
-      "overdue_at": "2026-10-25 08:30:00"
+    "success": true,
+    "data": {
+        "case": {
+            "id": 14,
+            "case_number": "SS-2026-000108",
+            "school_npsn": "10307412",
+            "category": "Cyberbullying",
+            "risk_level": "HIGH",
+            "status": "UNDER_VERIFICATION",
+            "assigned_to": "Ratna Sari, S.Pd",
+            "opened_at": "2026-11-27 08:30:00",
+            "resolved_at": null,
+            "closed_at": null,
+            "created_at": "2026-11-27 08:30:00",
+            "updated_at": "2026-11-27 09:15:00",
+            "reporter_role": "VICTIM",
+            "identity_mode": "CONFIDENTIAL",
+            "description": "Kronologi kejadian perundungan...",
+            "submitted_at": "2026-11-27 08:30:00",
+            "reporter_name": "Budi Siswa",
+            "reporter_contact": "081234567890",
+            "reporter_access_level": "CASE_RESTRICTED",
+            "sla_status": "ON_TIME",
+            "response_deadline": "2026-11-28 08:30:00",
+            "initial_response_at": "2026-11-27 09:00:00",
+            "resolution_status": "ON_TIME",
+            "resolution_deadline": "2026-12-11 09:00:00"
+        },
+        "status_history": [
+            {
+                "id": 1,
+                "case_id": 14,
+                "old_status": "PENDING_RESPONSE",
+                "new_status": "UNDER_VERIFICATION",
+                "reason": "Verifikasi bukti tangkapan layar",
+                "changed_by": "Ratna Sari, S.Pd",
+                "created_at": "2026-11-27 09:00:00"
+            }
+        ],
+        "actions": [
+            {
+                "id": 1,
+                "case_id": 14,
+                "action_type": "VERIFICATION",
+                "description": "Status kasus diperbarui menjadi UNDER VERIFICATION",
+                "performed_by": "Ratna Sari, S.Pd",
+                "created_at": "2026-11-27 09:00:00"
+            }
+        ],
+        "notes": [
+            {
+                "id": 1,
+                "case_id": 14,
+                "note_type": "INTERNAL",
+                "content": "Telah dilakukan pengecekan bukti tangkapan layar.",
+                "visibility": "PRIVATE_BK",
+                "created_by": "Ratna Sari, S.Pd",
+                "created_at": "2026-11-27 09:05:00"
+            }
+        ],
+        "evidences": [
+            {
+                "id": 1,
+                "case_id": 14,
+                "file_name": "screenshot.png",
+                "file_path": "evidences/xxx.png",
+                "mime_type": "image/png",
+                "file_size": 102400,
+                "uploaded_by": "Pelapor",
+                "created_at": "2026-11-27 08:30:00"
+            }
+        ],
+        "resolution_documents": [],
+        "parent_involvements": [],
+        "participants": [],
+        "escalations": [],
+        "anonymous_messages": []
     }
-  ],
-  "meta": {
-    "total": 1,
-    "page": 1,
-    "per_page": 15,
-    "last_page": 1
+}
+```
+
+---
+
+### 5.3. `POST /api/v1/cases/{caseNumber}/actions`
+Memproses aksi penanganan kasus terpadu: pembaruan status, rekalkulasi target SLA resolusi, penambahan catatan, dan pengunggahan berkas bukti/dokumen penyelesaian.
+
+* **Controller**: `CaseController@processAction`
+* **Middleware**: `api.token`
+* **Content-Type**: `multipart/form-data` atau `application/json`
+* **Request Body**:
+  * `status` (string, optional): `UNDER_VERIFICATION` | `IN_HANDLING` | `RESOLVED` | `CLOSED`.
+  * `note_type` (string, optional): `INTERNAL` | `PARENT_COMMUNICATION` | `MEDIATION` | `COUNSELING` | `OTHER`.
+  * `note_content` (string, optional, max:2000): Isi catatan penanganan.
+  * `reason` (string, optional, max:500): Alasan perubahan status.
+  * `document_type` (string, optional): `EVIDENCE` | `RESOLUTION`.
+  * `document_file` (file, optional, max:10MB: jpg, jpeg, png, webp, pdf, doc, docx, mp4, mov).
+* **Response `200 OK`**:
+```json
+{
+    "success": true,
+    "message": "Aksi penanganan kasus berhasil diproses.",
+    "data": {
+        "case_number": "SS-2026-000108",
+        "status": "UNDER_VERIFICATION",
+        "updated_at": "2026-11-27 09:00:00"
+    }
+}
+```
+
+---
+
+### 5.4. `POST /api/v1/cases/{caseNumber}/notes`
+Menambahkan catatan kasus atau catatan konseling langsung tanpa mengubah status kasus.
+
+* **Controller**: `CaseController@addNote`
+* **Middleware**: `api.token`
+* **Request Body**:
+  ```json
+  {
+      "note_type": "COUNSELING",
+      "content": "Siswa korban telah diberikan sesi konseling awal selama 45 menit."
   }
-}
-```
-
----
-
-### 6.2. Detail Kasus Lengkap (Case Details)
-- **URL**: `GET /api/v1/cases/{caseNumber}`
-- **Akses**: Membutuhkan `Authorization: Bearer <TOKEN>`
-- **Contoh Response (`200 OK`)**: Mengembalikan data lengkap kasus, histori perubahan status, catatan, berkas bukti, dokumen resolusi, pelibatan orang tua, pihak yang terlibat, dan pesan anonim.
-
----
-
-### 6.3. Eksekusi Aksi Penanganan Kasus (Process Action)
-Mengubah status penanganan, mencatat riwayat tindakan SLA, menyertakan catatan, dan melampirkan berkas resolusi/bukti.
-
-- **URL**: `POST /api/v1/cases/{caseNumber}/actions`
-- **Akses**: Membutuhkan `Authorization: Bearer <TOKEN>`
-- **Content-Type**: `multipart/form-data` atau `application/json`
-- **Parameter**:
-  - `status`: `UNDER_VERIFICATION` | `IN_HANDLING` | `RESOLVED` | `CLOSED`
-  - `reason`: Alasan / catatan tindakan
-  - `note_type`: `VERIFICATION` | `HANDLING` | `COUNSELING` | `FOLLOW_UP` | `INTERNAL`
-  - `note_content`: Isi catatan
-  - `document_file`: Berkas lampiran bukti / berita acara
-  - `document_type`: `EVIDENCE` | `RESOLUTION`
-
----
-
-### 6.4. Tambah Catatan Kasus / Konseling (Add Note)
-- **URL**: `POST /api/v1/cases/{caseNumber}/notes`
-- **Akses**: Membutuhkan `Authorization: Bearer <TOKEN>`
-- **Body**: `{ "note_type": "COUNSELING", "content": "Catatan sesi konseling..." }`
-
----
-
-### 6.5. Eskalasi ke Kepala Sekolah (Escalate Case)
-- **URL**: `POST /api/v1/cases/{caseNumber}/escalate`
-- **Akses**: Membutuhkan `Authorization: Bearer <TOKEN>`
-- **Body**: `{ "reason": "Alasan eskalasi darurat..." }`
-
----
-
-### 6.6. Catat / Perbarui Pelibatan Orang Tua
-- **URL**: `POST /api/v1/cases/{caseNumber}/parent-involvement`
-- **Akses**: Membutuhkan `Authorization: Bearer <TOKEN>`
-- **Body**:
+  ```
+  *(Pilihan `note_type`: `INTERNAL` | `PARENT_COMMUNICATION` | `MEDIATION` | `COUNSELING` | `OTHER`).*
+* **Response `201 Created`**:
 ```json
 {
-  "parent_name": "Bapak Hendra",
-  "parent_contact": "081234567890",
-  "status": "CONTACTED",
-  "reason": "Bersedia hadir mediasi"
+    "success": true,
+    "message": "Catatan kasus berhasil disimpan.",
+    "data": {
+        "id": 2,
+        "note_type": "COUNSELING",
+        "content": "Siswa korban telah diberikan sesi konseling awal selama 45 menit.",
+        "created_at": "2026-11-27T09:20:00.000000Z"
+    }
 }
 ```
 
 ---
 
-### 6.7. Tambah Pihak Terlibat (Participants)
-- **URL**: `POST /api/v1/cases/{caseNumber}/participants`
-- **Akses**: Membutuhkan `Authorization: Bearer <TOKEN>`
-- **Body**:
+### 5.5. `POST /api/v1/cases/{caseNumber}/risk`
+Menilai matriks risiko kasus menggunakan 4 komponen penilaian (masing-masing skor 0–25). Sistem otomatis mengkalkulasi skor total dan memperbarui level risiko kasus serta batas waktu SLA.
+
+* **Controller**: `CaseController@assessRisk`
+* **Middleware**: `api.token`
+* **Request Body**:
+  ```json
+  {
+      "category_score": 20,
+      "safety_score": 20,
+      "repetition_score": 20,
+      "impact_score": 20,
+      "reason": "Ancaman menyangkut keselamatan fisik korban"
+  }
+  ```
+  *(Skor: 0–25 `LOW`, 26–50 `MEDIUM`, 51–75 `HIGH`, 76–100 `CRITICAL`).*
+* **Response `200 OK`**:
 ```json
 {
-  "participant_type": "ALLEGED_PERPETRATOR",
-  "display_name": "Deni Pratama",
-  "student_nisn": "0081234567",
-  "identity_visibility": "CASE_RESTRICTED"
+    "success": true,
+    "message": "Penilaian risiko berhasil disimpan.",
+    "data": {
+        "case_number": "SS-2026-000108",
+        "final_score": 80,
+        "risk_level": "CRITICAL",
+        "assessed_at": "2026-11-27T09:25:00.000000Z"
+    }
 }
 ```
 
 ---
 
-### 6.8. Balas Pesan ke Pelapor Anonim
-- **URL**: `POST /api/v1/cases/{caseNumber}/anonymous-reply`
-- **Akses**: Membutuhkan `Authorization: Bearer <TOKEN>`
-- **Body**: `{ "message": "Pesan dari Guru BK ke pelapor anonim..." }`
+### 5.6. `POST /api/v1/cases/{caseNumber}/escalate`
+Eskalasi kasus penanganan ke pihak terkait (Kepala Sekolah, UPTD PPA, Dinas Pendidikan, Satgas PPKSP, atau Admin Kota).
+
+* **Controller**: `CaseController@escalate`
+* **Middleware**: `api.token`
+* **Request Body**:
+  ```json
+  {
+      "escalate_to": "CITY_PPA",
+      "reason": "Kasus butuh pendampingan hukum dan psikologis UPTD PPA."
+  }
+  ```
+  *(Pilihan `escalate_to`: `PRINCIPAL` (default) | `CITY_PPA` | `CITY_DISDIK` | `CITY_ADMIN` | `CITY_SATGAS`).*
+* **Response `200 OK`**:
+```json
+{
+    "success": true,
+    "message": "Kasus berhasil dieskalasikan kepada UPTD PPA Kota Bukittinggi.",
+    "data": {
+        "case_number": "SS-2026-000108",
+        "escalated_to": "CITY_PPA",
+        "notified_to": "UPTD PPA Kota Bukittinggi",
+        "escalated_at": "2026-11-27T09:30:00.000000Z"
+    }
+}
+```
 
 ---
 
-## 7. Detail Endpoint: Notifikasi
+### 5.7. `POST /api/v1/cases/{caseNumber}/reassign`
+Mengalihkan penanggung jawab kasus (`assigned_to`) kepada Guru BK atau Kepala Sekolah lain di sekolah yang sama.
 
-- **`GET /api/v1/notifications`**: Mengambil daftar notifikasi terbaru (order by `created_at` desc).
-- **`POST /api/v1/notifications/{id}/read`**: Tandai 1 notifikasi telah dibaca.
-- **`POST /api/v1/notifications/read-selected`**: Tandai beberapa notifikasi terpilih dibaca sekaligus (`{ "ids": [1, 2, 3] }`).
-- **`POST /api/v1/notifications/read-all`**: Tandai semua notifikasi telah dibaca.
+* **Controller**: `CaseController@reassign`
+* **Middleware**: `api.token`
+* **Request Body**:
+  ```json
+  {
+      "counselor_id": 6,
+      "reason": "Beban penanganan dialihkan karena kasus membutuhkan mediasi khusus."
+  }
+  ```
+* **Response `200 OK`**:
+```json
+{
+    "success": true,
+    "message": "Penanganan kasus dialihkan ke Ahmad Fauzi, S.Pd.",
+    "data": {
+        "case_number": "SS-2026-000108",
+        "assigned_to": "Ahmad Fauzi, S.Pd"
+    }
+}
+```
 
 ---
 
-## 8. Detail Endpoint: Pencarian Siswa & Prestasi
+### 5.8. `POST /api/v1/cases/{caseNumber}/parent-involvement`
+Mencatat atau memperbarui status pelibatan orang tua dalam proses penanganan kasus perundungan.
 
-- **`GET /api/v1/students/search?q={keyword}`**: Cari siswa sekolah berdasarkan NISN atau nama.
-- **`GET /api/v1/achievements`**: Ambil riwayat pencatatan prestasi siswa di sekolah.
-- **`GET /api/v1/achievements/{id}`**: Detail prestasi siswa.
-- **`POST /api/v1/achievements`**: Catat prestasi siswa baru (akademik, olahraga, seni, kepemimpinan).
+* **Controller**: `CaseController@updateParentInvolvement`
+* **Middleware**: `api.token`
+* **Request Body**:
+  ```json
+  {
+      "parent_name": "Bapak Hendra",
+      "parent_contact": "081234567890",
+      "status": "CONTACTED",
+      "reason": "Orang tua bersedia hadir untuk mediasi di sekolah besok pagi."
+  }
+  ```
+  *(Pilihan `status`: `NOT_REQUIRED` | `PENDING` | `APPROVED` | `CONTACTED` | `COMPLETED`).*
+* **Response `200 OK`**:
+```json
+{
+    "success": true,
+    "message": "Pelibatan orang tua berhasil diperbarui."
+}
+```
 
 ---
 
-## 9. Tips & Rekomendasi Integrasi Aplikasi Mobile (Security & Best Practices)
+### 5.9. `POST /api/v1/cases/{caseNumber}/participants`
+Menambahkan pihak yang terlibat dalam kasus (korban, terduga pelaku, saksi) dengan lookup otomatis NISN siswa jika ada.
 
-1. **Penyimpanan Kredensial yang Aman (Secure Storage)**:
-   - Simpan Bearer Token Guru BK dan Anonymous Token Pelapor pada media penyimpanan terenkripsi:
-     - **Flutter**: `flutter_secure_storage`
-     - **Android (Kotlin/Java)**: `EncryptedSharedPreferences` / `Android KeyStore`
-     - **iOS (Swift)**: `Keychain Services`
-     - **React Native**: `react-native-keychain`
-   - Hindari menyimpan token pada `SharedPreferences` biasa, `UserDefaults`, atau `AsyncStorage` tanpa enkripsi.
+* **Controller**: `CaseController@addParticipant`
+* **Middleware**: `api.token`
+* **Request Body**:
+  ```json
+  {
+      "participant_type": "ALLEGED_PERPETRATOR",
+      "display_name": "Deni Pratama",
+      "student_nisn": "0081234567",
+      "identity_visibility": "CASE_RESTRICTED"
+  }
+  ```
+  *(Pilihan `participant_type`: `REPORTER` | `VICTIM` | `ALLEGED_PERPETRATOR` | `WITNESS` | `OTHER`).*
+* **Response `201 Created`**:
+```json
+{
+    "success": true,
+    "message": "Pihak terlibat berhasil ditambahkan.",
+    "data": {
+        "id": 1,
+        "display_name": "Deni Pratama",
+        "participant_type": "ALLEGED_PERPETRATOR"
+    }
+}
+```
 
-2. **Penanganan Token Kedaluwarsa (HTTP 401 Interceptor)**:
-   - Pasang HTTP Client Interceptor (pada Axios / Dio / Retrofit). Jika backend merespons dengan kode `HTTP 401 Unauthorized`, aplikasi mobile harus segera:
-     - Menghapus Bearer Token dari penyimpanan lokal.
-     - Membersihkan state pengguna.
-     - Menampilkan pemberitahuan sesi telah berakhir dan mengarahkan pengguna ke layar Login.
+---
 
-3. **Perlindungan Privasi Pelapor di Perangkat Mobile**:
-   - Untuk layar chat anonim dan form laporan kasus sensitif, disarankan mengaktifkan `FLAG_SECURE` pada Android (atau `isSecureTextEntry` / pencegahan screenshot pada iOS) guna mencegah perekaman layar atau tangkapan layar yang tidak diinginkan di perangkat pengguna.
+### 5.10. `POST /api/v1/cases/{caseNumber}/anonymous-reply`
+Mengirimkan pesan balasan dari Guru BK kepada pelapor anonim pada saluran obrolan anonim kasus terkait.
 
-4. **Pembersihan Cache Saat Logout**:
-   - Saat pengguna menekan tombol Logout, selain memanggil `POST /api/v1/auth/logout`, pastikan aplikasi mobile mengosongkan *in-memory cache* data kasus dan riwayat notifikasi lokal.
+* **Controller**: `CaseController@replyAnonymous`
+* **Middleware**: `api.token`
+* **Request Body**:
+  ```json
+  {
+      "message": "Halo Nak, terima kasih atas informasinya. Besok pagi silakan datang ke ruang BK pada jam istirahat pertama."
+  }
+  ```
+* **Response `201 Created`**:
+```json
+{
+    "success": true,
+    "message": "Pesan tanggapan berhasil dikirim ke pelapor anonim.",
+    "data": {
+        "id": 4,
+        "sender_type": "COUNSELOR",
+        "message": "Halo Nak, terima kasih atas informasinya. Besok pagi silakan datang ke ruang BK pada jam istirahat pertama.",
+        "created_at": "2026-11-27T09:40:00.000000Z"
+    }
+}
+```
 
-5. **Polling Saluran Pesan Anonim**:
-   - Pada halaman chat anonim (`/public/anonymous/{token}/messages`), gunakan teknik polling berkala (interval 10–15 detik) hanya ketika layar chat sedang aktif berada di latar depan (*foreground*). Hentikan polling saat layar berpindah atau aplikasi masuk ke latar belakang (*background*).
+---
 
-6. **Offline & Network Error Handling**:
-   - Tangani kondisi koneksi terputus dengan menampilkan UI ramah pengguna (*Empty State / Retry Button*) tanpa menampilkan *raw stack trace* teknis backend kepada pengguna akhir.
+### 5.11. `GET /api/v1/cases/{caseNumber}/documents/{documentType}/{id}`
+Mengunduh atau menampilkan berkas bukti (`evidence`) atau berkas dokumen penyelesaian (`resolution`) kasus secara aman.
 
+* **Controller**: `CaseController@downloadDocument`
+* **Middleware**: `api.token`
+* **Path Parameters**:
+  * `documentType`: `evidence` atau `resolution`.
+  * `id`: ID dari dokumen pada tabel `case_evidences` atau `case_resolution_documents`.
+* **Response**: Stream berkas biner (File download / inline stream).
+* **Response `404 Not Found` (jika tidak ditemukan)**:
+```json
+{
+    "success": false,
+    "message": "Dokumen tidak ditemukan."
+}
+```
+
+---
+
+## 6. Notifications (Notifikasi)
+
+### 6.1. `GET /api/v1/notifications`
+Mengambil daftar seluruh notifikasi sekolah untuk pengguna terautentikasi (diurutkan dari waktu terbaru) beserta total belum dibaca (`unread_count`).
+
+* **Controller**: `NotificationController@index`
+* **Middleware**: `api.token`
+* **Response `200 OK`**:
+```json
+{
+    "success": true,
+    "data": [
+        {
+            "id": 1,
+            "recipient_name": "Ratna Sari, S.Pd",
+            "type": "NEW_REPORT",
+            "title": "Laporan baru masuk",
+            "message": "SS-2026-000108 menunggu respons awal dalam 1 × 24 jam.",
+            "priority": "HIGH",
+            "case_number": "SS-2026-000108",
+            "read_at": null,
+            "created_at": "2026-11-27 08:30:00",
+            "updated_at": "2026-11-27 08:30:00"
+        }
+    ],
+    "meta": {
+        "unread_count": 1,
+        "total_count": 1
+    }
+}
+```
+
+---
+
+### 6.2. `POST /api/v1/notifications/{id}/read`
+Menandai 1 baris notifikasi spesifik sebagai sudah dibaca.
+
+* **Controller**: `NotificationController@read`
+* **Middleware**: `api.token`
+* **Response `200 OK`**:
+```json
+{
+    "success": true,
+    "message": "Notifikasi berhasil ditandai sebagai dibaca.",
+    "data": {
+        "id": 1,
+        "read_at": "2026-11-27T09:45:00.000000Z"
+    }
+}
+```
+
+---
+
+### 6.3. `POST /api/v1/notifications/read-selected`
+Menandai beberapa notifikasi terpilih sekaligus sebagai sudah dibaca.
+
+* **Controller**: `NotificationController@readSelected`
+* **Middleware**: `api.token`
+* **Request Body**:
+  ```json
+  {
+      "notification_ids": [1, 2, 3]
+  }
+  ```
+* **Response `200 OK`**:
+```json
+{
+    "success": true,
+    "message": "3 notifikasi berhasil ditandai sebagai dibaca.",
+    "data": {
+        "marked_count": 3
+    }
+}
+```
+
+---
+
+### 6.4. `POST /api/v1/notifications/read-all`
+Menandai seluruh notifikasi sekolah yang belum dibaca menjadi sudah dibaca.
+
+* **Controller**: `NotificationController@readAll`
+* **Middleware**: `api.token`
+* **Response `200 OK`**:
+```json
+{
+    "success": true,
+    "message": "Semua notifikasi berhasil ditandai sebagai dibaca.",
+    "data": {
+        "marked_count": 5
+    }
+}
+```
+
+---
+
+## 7. Student Achievements & Search (Prestasi & Siswa)
+
+### 7.1. `GET /api/v1/achievements/categories`
+Mengambil daftar kategori prestasi aktif untuk opsi dropdown pada form pencatatan prestasi siswa.
+
+* **Controller**: `AchievementController@categories`
+* **Middleware**: `api.token`
+* **Response `200 OK`**:
+```json
+{
+    "success": true,
+    "data": [
+        {
+            "id": 1,
+            "name": "Sains & Robotik",
+            "description": "Kompetisi sains, teknologi, dan robotik"
+        },
+        {
+            "id": 2,
+            "name": "Seni & Budaya",
+            "description": "Festival seni, tari, dan musik"
+        },
+        {
+            "id": 3,
+            "name": "Olahraga",
+            "description": "Kompetisi atletik dan cabang olahraga"
+        }
+    ]
+}
+```
+
+---
+
+### 7.2. `GET /api/v1/achievements/student/{nisn}`
+Mengambil portofolio rekam jejak lengkap seluruh prestasi yang pernah diraih oleh satu siswa berdasarkan NISN.
+
+* **Controller**: `AchievementController@studentProfile`
+* **Middleware**: `api.token`
+* **Response `200 OK`**:
+```json
+{
+    "success": true,
+    "data": {
+        "nisn": "0098765432",
+        "student_name": "Ahmad Rabbani",
+        "class_name": "8A",
+        "total_achievements": 2,
+        "total_points": 40,
+        "highest_level": "KOTA",
+        "highest_ranking": "Juara 1",
+        "achievements": [
+            {
+                "id": 1,
+                "school_npsn": "10307412",
+                "created_by": 5,
+                "category_id": 1,
+                "semester_id": "20242",
+                "nisn": "0098765432",
+                "student_name": "Ahmad Rabbani",
+                "class_name": "8A",
+                "achievement_name": "Juara 1 Olimpiade Fisika",
+                "achievement_level": "KOTA",
+                "ranking": "Juara 1",
+                "organizer": "Dinas Pendidikan Kota Bukittinggi",
+                "achievement_date": "2026-05-10",
+                "points": 20,
+                "certificate_path": "achievements/certificates/cert_1.pdf",
+                "photo_path": null,
+                "created_at": "2026-11-27 10:00:00",
+                "updated_at": "2026-11-27 10:00:00",
+                "category": {
+                    "id": 1,
+                    "name": "Sains & Robotik"
+                }
+            }
+        ]
+    }
+}
+```
+
+---
+
+### 7.3. `GET /api/v1/achievements`
+Mengambil daftar catatan prestasi siswa di sekolah dengan filter dan paginasi.
+
+* **Controller**: `AchievementController@index`
+* **Middleware**: `api.token`
+* **Query Parameters**:
+  * `category_id` (integer, optional): Filter ID kategori prestasi.
+  * `achievement_level` (string, optional): `SEKOLAH` | `KECAMATAN` | `KOTA` | `PROVINSI` | `NASIONAL` | `INTERNASIONAL`.
+  * `search` (string, optional): Pencarian berdasarkan nama siswa, NISN, atau nama prestasi.
+  * `per_page` (integer, optional, default: 15, max: 100).
+* **Response `200 OK`**:
+```json
+{
+    "success": true,
+    "data": [
+        {
+            "id": 1,
+            "school_npsn": "10307412",
+            "created_by": 5,
+            "category_id": 1,
+            "semester_id": "20242",
+            "nisn": "0098765432",
+            "student_name": "Ahmad Rabbani",
+            "class_name": "8A",
+            "achievement_name": "Juara 1 Olimpiade Fisika",
+            "achievement_level": "KOTA",
+            "ranking": "Juara 1",
+            "organizer": "Dinas Pendidikan Kota Bukittinggi",
+            "achievement_date": "2026-05-10",
+            "points": 20,
+            "certificate_path": "achievements/certificates/cert_1.pdf",
+            "photo_path": null,
+            "created_at": "2026-11-27 10:00:00",
+            "updated_at": "2026-11-27 10:00:00",
+            "category": {
+                "id": 1,
+                "name": "Sains & Robotik"
+            }
+        }
+    ],
+    "meta": {
+        "current_page": 1,
+        "last_page": 1,
+        "per_page": 15,
+        "total": 1
+    }
+}
+```
+
+---
+
+### 7.4. `POST /api/v1/achievements`
+Mencatat prestasi siswa baru beserta dokumen sertifikat dan foto dokumentasi.
+
+* **Controller**: `AchievementController@store`
+* **Middleware**: `api.token`
+* **Content-Type**: `multipart/form-data` atau `application/json`
+* **Request Body**:
+  * `nisn` (string, required, max:20): NISN siswa.
+  * `student_name` (string, required, max:255): Nama siswa.
+  * `class_name` (string, optional, max:50): Nama kelas.
+  * `semester_id` (string, optional, max:10): ID semester (contoh: `20242`).
+  * `category_id` (integer, required): ID kategori prestasi.
+  * `achievement_name` (string, required, max:255): Nama prestasi / kompetisi.
+  * `achievement_level` (string, required): `SEKOLAH` | `KECAMATAN` | `KOTA` | `PROVINSI` | `NASIONAL` | `INTERNASIONAL`.
+  * `ranking` (string, required, max:100): Peringkat (contoh: `Juara 1`, `Medali Perak`).
+  * `organizer` (string, optional, max:255): Lembaga penyelenggara perlombaan.
+  * `achievement_date` (date, required): Tanggal pencapaian prestasi (`YYYY-MM-DD`).
+  * `points` (integer, optional): Poin prestasi (otomatis terhitung jika dikosongkan).
+  * `certificate_file` (file, optional, max:5MB: pdf, jpg, jpeg, png).
+  * `photo_file` (file, optional, max:5MB: jpg, jpeg, png).
+* **Response `201 Created`**:
+```json
+{
+    "success": true,
+    "message": "Prestasi siswa berhasil ditambahkan.",
+    "data": {
+        "id": 1,
+        "school_npsn": "10307412",
+        "created_by": 5,
+        "category_id": 1,
+        "semester_id": "20242",
+        "nisn": "0098765432",
+        "student_name": "Ahmad Rabbani",
+        "class_name": "8A",
+        "achievement_name": "Juara 1 Olimpiade Fisika",
+        "achievement_level": "KOTA",
+        "ranking": "Juara 1",
+        "organizer": "Dinas Pendidikan Kota Bukittinggi",
+        "achievement_date": "2026-05-10",
+        "points": 20,
+        "certificate_path": "achievements/certificates/cert_1.pdf",
+        "photo_path": null,
+        "created_at": "2026-11-27T10:00:00.000000Z",
+        "updated_at": "2026-11-27T10:00:00.000000Z"
+    }
+}
+```
+
+---
+
+### 7.5. `GET /api/v1/achievements/{id}`
+Mengambil detail satu data pencatatan prestasi siswa.
+
+* **Controller**: `AchievementController@show`
+* **Middleware**: `api.token`
+* **Response `200 OK`**:
+```json
+{
+    "success": true,
+    "data": {
+        "id": 1,
+        "school_npsn": "10307412",
+        "created_by": 5,
+        "category_id": 1,
+        "semester_id": "20242",
+        "nisn": "0098765432",
+        "student_name": "Ahmad Rabbani",
+        "class_name": "8A",
+        "achievement_name": "Juara 1 Olimpiade Fisika",
+        "achievement_level": "KOTA",
+        "ranking": "Juara 1",
+        "organizer": "Dinas Pendidikan Kota Bukittinggi",
+        "achievement_date": "2026-05-10",
+        "points": 20,
+        "certificate_path": "achievements/certificates/cert_1.pdf",
+        "photo_path": null,
+        "created_at": "2026-11-27 10:00:00",
+        "updated_at": "2026-11-27 10:00:00",
+        "category": {
+            "id": 1,
+            "name": "Sains & Robotik"
+        }
+    }
+}
+```
+
+---
+
+### 7.6. `PUT|PATCH|POST /api/v1/achievements/{id}`
+Memperbarui data pencatatan prestasi siswa yang sudah ada.
+
+* **Controller**: `AchievementController@update`
+* **Middleware**: `api.token`
+* **Content-Type**: `multipart/form-data` atau `application/json`
+* **Request Body**:
+  * `category_id` (integer, required): ID kategori prestasi.
+  * `achievement_name` (string, required, max:255): Nama prestasi.
+  * `achievement_level` (string, required): Tingkat kompetisi.
+  * `ranking` (string, required, max:100): Peringkat.
+  * `organizer` (string, optional, max:255): Penyelenggara.
+  * `achievement_date` (date, required): Tanggal prestasi.
+  * `points` (integer, optional): Nilai poin.
+  * `class_name` (string, optional): Kelas.
+  * `semester_id` (string, optional): Semester.
+  * `certificate_file` (file, optional, max:5MB: pdf, jpg, jpeg, png).
+  * `photo_file` (file, optional, max:5MB: jpg, jpeg, png).
+* **Response `200 OK`**:
+```json
+{
+    "success": true,
+    "message": "Prestasi siswa berhasil diperbarui.",
+    "data": {
+        "id": 1,
+        "school_npsn": "10307412",
+        "created_by": 5,
+        "category_id": 1,
+        "semester_id": "20242",
+        "nisn": "0098765432",
+        "student_name": "Ahmad Rabbani",
+        "class_name": "8A",
+        "achievement_name": "Juara 1 Olimpiade Fisika Tingkat Kota",
+        "achievement_level": "KOTA",
+        "ranking": "Juara 1 Emas",
+        "organizer": "Dinas Pendidikan Kota Bukittinggi",
+        "achievement_date": "2026-05-10",
+        "points": 20,
+        "certificate_path": "achievements/certificates/cert_1.pdf",
+        "photo_path": null,
+        "created_at": "2026-11-27 10:00:00",
+        "updated_at": "2026-11-27 10:30:00",
+        "category": {
+            "id": 1,
+            "name": "Sains & Robotik"
+        }
+    }
+}
+```
+
+---
+
+### 7.7. `GET /api/v1/achievements/{id}/certificate`
+Mengunduh atau menampilkan berkas sertifikat prestasi siswa secara aman.
+
+* **Controller**: `AchievementController@downloadCertificate`
+* **Middleware**: `api.token`
+* **Response**: Stream berkas biner (PDF/Image stream).
+* **Response `404 Not Found` (jika tidak ditemukan)**:
+```json
+{
+    "success": false,
+    "message": "Berkas sertifikat tidak ditemukan."
+}
+```
+
+---
+
+### 7.8. `GET /api/v1/students/search`
+Mencari data siswa (nama / NISN) yang terdaftar di sekolah melalui integrasi AConnect Dapodik (dengan fallback riwayat lokal).
+
+* **Controller**: `AchievementController@searchStudents`
+* **Middleware**: `api.token`
+* **Query Parameter**:
+  * `query` (string, required, min: 2 karakter): Nama siswa atau NISN yang dicari.
+* **Response `200 OK`**:
+```json
+{
+    "success": true,
+    "data": [
+        {
+            "nisn": "0098765432",
+            "name": "Ahmad Rabbani",
+            "class_name": "8A",
+            "gender": "L"
+        },
+        {
+            "nisn": "0098765433",
+            "name": "Ahmad Fauzi",
+            "class_name": "8B",
+            "gender": "L"
+        }
+    ]
+}
+```

@@ -79,7 +79,7 @@ class MobileApiTest extends TestCase
 
         $token = $response->json('data.anonymous_token');
         $this->assertNotNull($token);
-        $this->assertEquals(12, strlen($token));
+        $this->assertCount(4, explode('-', $token));
 
         $caseNumber = $response->json('data.case_number');
         $this->assertNotNull($caseNumber);
