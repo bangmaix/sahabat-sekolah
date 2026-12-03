@@ -239,7 +239,7 @@ class CaseController extends Controller
                     'case_id' => $case->id,
                     'old_status' => $case->status,
                     'new_status' => $nextStatus,
-                    'reason' => $data['reason'] ?? ($data['note_content'] ? 'Tindakan penanganan diberikan' : 'Pembaruan status kasus'),
+                    'reason' => ($data['reason'] ?? null) ?? (($data['note_content'] ?? null) ? 'Tindakan penanganan diberikan' : 'Pembaruan status kasus'),
                     'changed_by' => $userName,
                     'created_at' => $now,
                     'updated_at' => $now,
@@ -248,7 +248,7 @@ class CaseController extends Controller
                 DB::table('case_actions')->insert([
                     'case_id' => $case->id,
                     'action_type' => $nextStatus === 'UNDER_VERIFICATION' ? 'VERIFICATION' : ($nextStatus === 'IN_HANDLING' ? 'HANDLING' : 'RESOLUTION'),
-                    'description' => $data['reason'] ?: 'Status kasus diperbarui menjadi '.str_replace('_', ' ', $nextStatus),
+                    'description' => ($data['reason'] ?? null) ?: 'Status kasus diperbarui menjadi '.str_replace('_', ' ', $nextStatus),
                     'performed_by' => $userName,
                     'created_at' => $now,
                     'updated_at' => $now,

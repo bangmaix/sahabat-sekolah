@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Mail\CaseEscalatedPrincipalMail;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
@@ -544,5 +545,39 @@ class MobileApiTest extends TestCase
         });
 
         Log::shouldNotHaveReceived('warning');
+    }
+
+    public function test_process_action_succeeds_without_reason_and_note_content(): void
+    {
+        $token = $this->getBearerToken();
+
+        $reportResponse = $this->postJson('/api/v1/public/reports', [
+            'school_npsn' => $this->schoolNpsn,
+            'reporter_role' => 'VICTIM',
+            'identity_mode' => 'CONFIDENTIAL',
+            'reporter_name' => 'Siswa Aksi',
+            'category' => 'Cyberbullying',
+            'subcategory' => 'Ancaman digital',
+            'description' => 'Laporan uji processAction tanpa reason dan note_content.',
+        ]);
+        $caseNumber = $reportResponse->json('data.case_number');
+
+        $statusOnlyResponse = $this->withHeader('Authorization', "Bearer {$token}")
+            ->postJson("/api/v1/cases/{$caseNumber}/actions", [
+                'status' => 'UNDER_VERIFICATION',
+            ]);
+
+        $statusOnlyResponse->assertOk();
+        $statusOnlyResponse->assertJsonPath('data.status', 'UNDER_VERIFICATION');
+
+        $multipartResponse = $this->withHeader('Authorization', "Bearer {$token}")
+            ->post("/api/v1/cases/{$caseNumber}/actions", [
+                'status' => 'IN_HANDLING',
+                'document_type' => 'EVIDENCE',
+                'document_file' => UploadedFile::fake()->create('tindakan.png', 10, 'image/png'),
+            ]);
+
+        $multipartResponse->assertOk();
+        $multipartResponse->assertJsonPath('data.status', 'IN_HANDLING');
     }
 }
