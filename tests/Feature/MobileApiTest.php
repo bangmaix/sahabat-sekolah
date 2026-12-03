@@ -2,9 +2,12 @@
 
 namespace Tests\Feature;
 
+use App\Mail\CaseEscalatedPrincipalMail;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
 use Tests\TestCase;
 
 class MobileApiTest extends TestCase
@@ -466,5 +469,80 @@ class MobileApiTest extends TestCase
                 'sla_alerts',
             ],
         ]);
+    }
+
+    public function test_api_escalate_to_principal_queues_email_without_swallowing_error(): void
+    {
+        $now = now();
+        DB::table('users')->insert([
+            [
+                'name' => 'Kepala Sekolah Uji API',
+                'email' => 'kepsek-api@school.test',
+                'password' => Hash::make('password123'),
+                'role' => 'PRINCIPAL',
+                'school_npsn' => $this->schoolNpsn,
+                'school_name' => 'SMP Negeri Uji Bukittinggi',
+                'created_at' => $now,
+                'updated_at' => $now,
+            ],
+            [
+                'name' => 'Kepala Sekolah Lain',
+                'email' => 'kepsek-lain@school.test',
+                'password' => Hash::make('password123'),
+                'role' => 'PRINCIPAL',
+                'school_npsn' => '99999999',
+                'school_name' => 'SMP Lain',
+                'created_at' => $now,
+                'updated_at' => $now,
+            ],
+        ]);
+
+        $token = $this->getBearerToken();
+
+        $reportResponse = $this->postJson('/api/v1/public/reports', [
+            'school_npsn' => $this->schoolNpsn,
+            'reporter_role' => 'VICTIM',
+            'identity_mode' => 'CONFIDENTIAL',
+            'reporter_name' => 'Siswa Eskalasi',
+            'category' => 'Cyberbullying',
+            'subcategory' => 'Ancaman digital',
+            'description' => 'Laporan uji eskalasi API ke Kepala Sekolah.',
+        ]);
+        $caseNumber = $reportResponse->json('data.case_number');
+
+        Mail::fake();
+        Log::spy();
+
+        $escalateResponse = $this->withHeader('Authorization', "Bearer {$token}")
+            ->postJson("/api/v1/cases/{$caseNumber}/escalate", [
+                'escalate_to' => 'PRINCIPAL',
+                'reason' => 'Memerlukan arahan langsung Kepala Sekolah.',
+            ]);
+
+        $escalateResponse->assertOk();
+        $escalateResponse->assertJsonPath('data.escalated_to', 'PRINCIPAL');
+
+        Mail::assertQueued(CaseEscalatedPrincipalMail::class, function (CaseEscalatedPrincipalMail $mail) use ($caseNumber) {
+            return $mail->hasTo('kepsek-api@school.test') &&
+                is_array($mail->caseData) &&
+                is_array($mail->escalationData) &&
+                $mail->caseData['case_number'] === $caseNumber &&
+                $mail->caseData['school_npsn'] === $this->schoolNpsn &&
+                $mail->escalationData['escalated_by'] === 'Guru BK Mobile Uji' &&
+                $mail->escalationData['reason'] === 'Memerlukan arahan langsung Kepala Sekolah.' &&
+                $mail->escalationData['notified_to'] === 'Kepala Sekolah' &&
+                $mail->recipientName === 'Kepala Sekolah Uji API';
+        });
+
+        $queuedMail = Mail::queued(CaseEscalatedPrincipalMail::class)->first();
+        $this->assertNotNull($queuedMail);
+        $queuedMail->assertSeeInHtml($caseNumber);
+        $queuedMail->assertSeeInHtml('Kepala Sekolah Uji API');
+
+        Mail::assertNotQueued(CaseEscalatedPrincipalMail::class, function (CaseEscalatedPrincipalMail $mail) {
+            return $mail->hasTo('kepsek-lain@school.test');
+        });
+
+        Log::shouldNotHaveReceived('warning');
     }
 }

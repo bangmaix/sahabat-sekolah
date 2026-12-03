@@ -486,20 +486,41 @@ class CaseController extends Controller
             }
 
             if ($recipients->isNotEmpty()) {
-                $schoolName = DB::table('users')->where('school_npsn', $case->school_npsn)->value('school_name') ?? $case->school_npsn;
-                $escalationPayload = [
+                $schoolName = DB::table('users')
+                    ->where('school_npsn', $case->school_npsn)
+                    ->whereNotNull('school_name')
+                    ->value('school_name') ?? $case->school_npsn;
+
+                $caseReport = DB::table('reports')
+                    ->where('id', $case->report_id)
+                    ->select('description', 'category', 'subcategory')
+                    ->first();
+
+                $caseData = [
                     'case_number' => $case->case_number,
                     'school_npsn' => $case->school_npsn,
                     'school_name' => $schoolName,
-                    'category' => $case->category,
+                    'category' => $caseReport->category ?? $case->category,
+                    'subcategory' => $caseReport->subcategory ?? null,
                     'risk_level' => $case->risk_level,
+                    'status' => $case->status,
+                    'description' => $caseReport->description ?? '',
+                    'case_url' => route('cases.show', $case->case_number),
+                ];
+
+                $escalationData = [
                     'escalated_by' => $userName,
                     'reason' => $data['reason'],
                     'escalated_at' => $now->toDateTimeString(),
+                    'notified_to' => $notifiedTo,
                 ];
 
                 foreach ($recipients as $recipient) {
-                    Mail::to($recipient->email)->queue(new CaseEscalatedPrincipalMail($escalationPayload, $recipient->name ?? $notifiedTo));
+                    Mail::to($recipient->email)->queue(new CaseEscalatedPrincipalMail(
+                        caseData: $caseData,
+                        escalationData: $escalationData,
+                        recipientName: $recipient->name ?? $notifiedTo,
+                    ));
                 }
             }
         } catch (\Throwable $e) {
