@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Helpers\AConnect;
 use App\Helpers\AppStorage;
+use App\Helpers\SlaCalculator;
 use App\Mail\CaseEscalatedPrincipalMail;
 use App\Models\AcademicPeriod;
 use Illuminate\Http\Request;
@@ -35,23 +36,7 @@ class CaseController extends Controller
         $case->school_name = $schoolName ?? '-';
 
         // Evaluate SLA dynamically for display if SLA scan hasn't run yet
-        if ($case->status === 'PENDING_RESPONSE') {
-            if ($case->sla_status !== 'OVERDUE' && $case->response_deadline && Carbon::parse($case->response_deadline)->isPast()) {
-                $case->sla_status = 'OVERDUE';
-            }
-        } else {
-            $isInitialResponseOverdue = ($case->sla_status === 'OVERDUE')
-                || ($case->initial_response_at && $case->response_deadline && Carbon::parse($case->initial_response_at)->gt(Carbon::parse($case->response_deadline)));
-
-            if ($isInitialResponseOverdue) {
-                $case->sla_status = 'OVERDUE';
-            } elseif (in_array($case->status, ['UNDER_VERIFICATION', 'IN_HANDLING'])) {
-                $resolutionDeadline = $case->resolution_deadline ?? DB::table('case_slas')->where('case_id', $case->id)->value('resolution_deadline');
-                if ($resolutionDeadline && Carbon::parse($resolutionDeadline)->isPast()) {
-                    $case->sla_status = 'OVERDUE';
-                }
-            }
-        }
+        SlaCalculator::applyEffectiveStatus($case);
 
         DB::table('case_access_logs')->insert([
             'user_id' => session('user_id'), 'user_name' => session('user_name'), 'case_id' => $case->id,

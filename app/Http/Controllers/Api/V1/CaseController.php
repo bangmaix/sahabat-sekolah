@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Helpers\AppStorage;
+use App\Helpers\SlaCalculator;
 use App\Http\Controllers\Controller;
 use App\Mail\CaseEscalatedPrincipalMail;
 use Illuminate\Http\JsonResponse;
@@ -65,6 +66,7 @@ class CaseController extends Controller
 
         $perPage = min((int) ($request->query('per_page', 15)), 100);
         $cases = $query->orderByDesc('cases.created_at')->paginate($perPage);
+        $cases->getCollection()->transform(fn (object $item): object => SlaCalculator::applyEffectiveStatus($item));
 
         return response()->json([
             'success' => true,
@@ -115,6 +117,8 @@ class CaseController extends Controller
                 'message' => 'Kasus tidak ditemukan atau berada di luar wewenang sekolah Anda.',
             ], 404);
         }
+
+        SlaCalculator::applyEffectiveStatus($case);
 
         // Hide reporter identity if identity mode is ANONYMOUS
         if ($case->identity_mode === 'ANONYMOUS') {

@@ -580,4 +580,231 @@ class MobileApiTest extends TestCase
         $multipartResponse->assertOk();
         $multipartResponse->assertJsonPath('data.status', 'IN_HANDLING');
     }
+
+    public function test_effective_sla_status_is_consistent_across_endpoints_and_updates_db_on_sla_scan(): void
+    {
+        $token = $this->getBearerToken();
+
+        // 1. Kasus lewat tenggat respons (OVERDUE efektif walau case_slas.status masih ON_TIME)
+        $overdueReport = $this->postJson('/api/v1/public/reports', [
+            'school_npsn' => $this->schoolNpsn,
+            'reporter_role' => 'VICTIM',
+            'identity_mode' => 'CONFIDENTIAL',
+            'reporter_name' => 'Siswa Terlambat',
+            'category' => 'Cyberbullying',
+            'subcategory' => 'Ancaman digital',
+            'description' => 'Kasus melewati response_deadline tanpa menjalankan sla-scan.',
+        ]);
+        $overdueCaseNumber = $overdueReport->json('data.case_number');
+        $overdueCaseId = DB::table('cases')->where('case_number', $overdueCaseNumber)->value('id');
+
+        DB::table('case_slas')->where('case_id', $overdueCaseId)->update([
+            'status' => 'ON_TIME',
+            'response_deadline' => now()->subHours(3),
+            'overdue_at' => null,
+        ]);
+
+        // 2. Kasus mendekati tenggat respons (< 6 jam -> WARNING efektif walau DB ON_TIME)
+        $warningReport = $this->postJson('/api/v1/public/reports', [
+            'school_npsn' => $this->schoolNpsn,
+            'reporter_role' => 'VICTIM',
+            'identity_mode' => 'CONFIDENTIAL',
+            'reporter_name' => 'Siswa Peringatan',
+            'category' => 'Cyberbullying',
+            'subcategory' => 'Ancaman digital',
+            'description' => 'Kasus mendekati response_deadline kurang dari 6 jam.',
+        ]);
+        $warningCaseNumber = $warningReport->json('data.case_number');
+        $warningCaseId = DB::table('cases')->where('case_number', $warningCaseNumber)->value('id');
+
+        DB::table('case_slas')->where('case_id', $warningCaseId)->update([
+            'status' => 'ON_TIME',
+            'response_deadline' => now()->addHours(2),
+            'warning_at' => null,
+            'overdue_at' => null,
+        ]);
+
+        // Verifikasi sebelum sahabat:sla-scan: 3 endpoint API konsisten (cases, cases/{id}, dashboard & principal)
+        $casesList = $this->withHeader('Authorization', "Bearer {$token}")
+            ->getJson('/api/v1/cases?per_page=50');
+        $casesList->assertOk();
+        $listByNumber = collect($casesList->json('data'))->keyBy('case_number');
+        $this->assertSame('OVERDUE', $listByNumber[$overdueCaseNumber]['sla_status']);
+        $this->assertSame('WARNING', $listByNumber[$warningCaseNumber]['sla_status']);
+
+        $showOverdue = $this->withHeader('Authorization', "Bearer {$token}")
+            ->getJson("/api/v1/cases/{$overdueCaseNumber}");
+        $showOverdue->assertOk()->assertJsonPath('data.case.sla_status', 'OVERDUE');
+
+        $showWarning = $this->withHeader('Authorization', "Bearer {$token}")
+            ->getJson("/api/v1/cases/{$warningCaseNumber}");
+        $showWarning->assertOk()->assertJsonPath('data.case.sla_status', 'WARNING');
+
+        $dashboard = $this->withHeader('Authorization', "Bearer {$token}")
+            ->getJson('/api/v1/dashboard');
+        $dashboard->assertOk();
+        $dashboard->assertJsonPath('data.sla.overdue', 1);
+        $dashboard->assertJsonPath('data.sla.warning', 1);
+        $recentByNumber = collect($dashboard->json('data.recent_cases'))->keyBy('case_number');
+        $this->assertSame('OVERDUE', $recentByNumber[$overdueCaseNumber]['sla_status']);
+        $this->assertSame('WARNING', $recentByNumber[$warningCaseNumber]['sla_status']);
+
+        $principal = $this->withHeader('Authorization', "Bearer {$token}")
+            ->getJson('/api/v1/dashboard/principal');
+        $principal->assertOk();
+        $alertsByNumber = collect($principal->json('data.sla_alerts'))->keyBy('case_number');
+        $this->assertSame('OVERDUE', $alertsByNumber[$overdueCaseNumber]['sla_status']);
+        $this->assertSame('WARNING', $alertsByNumber[$warningCaseNumber]['sla_status']);
+
+        // Web CaseController::show juga memakai helper bersama SlaCalculator
+        $webShow = $this->withSession([
+            'user_id' => $this->counselorId,
+            'user_name' => 'Kepala Sekolah Uji',
+            'user_role' => 'PRINCIPAL',
+            'school_npsn' => $this->schoolNpsn,
+        ])->get("/cases/{$overdueCaseNumber}");
+        $webShow->assertOk();
+        $webShow->assertViewHas('case', fn ($case) => $case->sla_status === 'OVERDUE');
+
+        // Jalankan sahabat:sla-scan -> DB case_slas.status diperbarui ke OVERDUE & WARNING
+        $this->artisan('sahabat:sla-scan')->assertSuccessful();
+
+        $this->assertSame(
+            'OVERDUE',
+            DB::table('case_slas')->where('case_id', $overdueCaseId)->value('status')
+        );
+        $this->assertSame(
+            'WARNING',
+            DB::table('case_slas')->where('case_id', $warningCaseId)->value('status')
+        );
+    }
+
+    public function test_resolution_deadline_sla_for_verification_and_handling_matches_dashboard_counts(): void
+    {
+        $token = $this->getBearerToken();
+
+        // 1. UNDER_VERIFICATION dengan resolution_deadline lewat -> OVERDUE
+        $verifReport = $this->postJson('/api/v1/public/reports', [
+            'school_npsn' => $this->schoolNpsn,
+            'reporter_role' => 'VICTIM',
+            'identity_mode' => 'CONFIDENTIAL',
+            'reporter_name' => 'Siswa Verifikasi Terlambat',
+            'category' => 'Cyberbullying',
+            'subcategory' => 'Ancaman digital',
+            'description' => 'Kasus verifikasi melewati tenggat penyelesaian.',
+        ]);
+        $verifCaseNumber = $verifReport->json('data.case_number');
+        $verifCaseId = DB::table('cases')->where('case_number', $verifCaseNumber)->value('id');
+
+        DB::table('cases')->where('id', $verifCaseId)->update(['status' => 'UNDER_VERIFICATION']);
+        DB::table('case_slas')->where('case_id', $verifCaseId)->update([
+            'status' => 'ON_TIME',
+            'response_deadline' => now()->addDays(1),
+            'initial_response_at' => now(),
+            'resolution_deadline' => now()->subHours(2),
+            'resolution_status' => 'ON_TIME',
+        ]);
+
+        // 2. IN_HANDLING dengan resolution_deadline < 6 jam -> WARNING
+        $handlingReport = $this->postJson('/api/v1/public/reports', [
+            'school_npsn' => $this->schoolNpsn,
+            'reporter_role' => 'VICTIM',
+            'identity_mode' => 'CONFIDENTIAL',
+            'reporter_name' => 'Siswa Penanganan Warning',
+            'category' => 'Cyberbullying',
+            'subcategory' => 'Ancaman digital',
+            'description' => 'Kasus penanganan mendekati tenggat penyelesaian < 6 jam.',
+        ]);
+        $handlingCaseNumber = $handlingReport->json('data.case_number');
+        $handlingCaseId = DB::table('cases')->where('case_number', $handlingCaseNumber)->value('id');
+
+        DB::table('cases')->where('id', $handlingCaseId)->update(['status' => 'IN_HANDLING']);
+        DB::table('case_slas')->where('case_id', $handlingCaseId)->update([
+            'status' => 'ON_TIME',
+            'response_deadline' => now()->addDays(1),
+            'initial_response_at' => now(),
+            'resolution_deadline' => now()->addHours(3),
+            'resolution_status' => 'ON_TIME',
+        ]);
+
+        // 3. Cek /cases, /cases/{no}, /dashboard, /dashboard/principal, dan web show
+        $casesList = $this->withHeader('Authorization', "Bearer {$token}")
+            ->getJson('/api/v1/cases?per_page=100');
+        $casesList->assertOk();
+        $listItems = collect($casesList->json('data'));
+        $listByNumber = $listItems->keyBy('case_number');
+
+        $this->assertSame('OVERDUE', $listByNumber[$verifCaseNumber]['sla_status']);
+        $this->assertSame('WARNING', $listByNumber[$handlingCaseNumber]['sla_status']);
+
+        $this->withHeader('Authorization', "Bearer {$token}")
+            ->getJson("/api/v1/cases/{$verifCaseNumber}")
+            ->assertOk()
+            ->assertJsonPath('data.case.sla_status', 'OVERDUE');
+
+        $this->withHeader('Authorization', "Bearer {$token}")
+            ->getJson("/api/v1/cases/{$handlingCaseNumber}")
+            ->assertOk()
+            ->assertJsonPath('data.case.sla_status', 'WARNING');
+
+        $dashboard = $this->withHeader('Authorization', "Bearer {$token}")
+            ->getJson('/api/v1/dashboard');
+        $dashboard->assertOk();
+
+        // Angka sla.overdue & sla.warning di /dashboard harus sama dengan jumlah pada daftar /cases
+        $this->assertSame(
+            $listItems->where('sla_status', 'OVERDUE')->count(),
+            $dashboard->json('data.sla.overdue')
+        );
+        $this->assertSame(
+            $listItems->where('sla_status', 'WARNING')->count(),
+            $dashboard->json('data.sla.warning')
+        );
+
+        $recentByNumber = collect($dashboard->json('data.recent_cases'))->keyBy('case_number');
+        $this->assertSame('OVERDUE', $recentByNumber[$verifCaseNumber]['sla_status']);
+        $this->assertSame('WARNING', $recentByNumber[$handlingCaseNumber]['sla_status']);
+
+        $principal = $this->withHeader('Authorization', "Bearer {$token}")
+            ->getJson('/api/v1/dashboard/principal');
+        $principal->assertOk();
+        $this->assertSame(
+            $listItems->where('sla_status', 'OVERDUE')->count(),
+            $principal->json('data.overview.sla_overdue_cases')
+        );
+        $this->assertSame(
+            $listItems->where('sla_status', 'WARNING')->count(),
+            $principal->json('data.overview.sla_warning_cases')
+        );
+        $alertsByNumber = collect($principal->json('data.sla_alerts'))->keyBy('case_number');
+        $this->assertSame('OVERDUE', $alertsByNumber[$verifCaseNumber]['sla_status']);
+        $this->assertSame('WARNING', $alertsByNumber[$handlingCaseNumber]['sla_status']);
+
+        $webShowVerif = $this->withSession([
+            'user_id' => $this->counselorId,
+            'user_name' => 'Kepala Sekolah Uji',
+            'user_role' => 'PRINCIPAL',
+            'school_npsn' => $this->schoolNpsn,
+        ])->get("/cases/{$verifCaseNumber}");
+        $webShowVerif->assertOk()->assertViewHas('case', fn ($case) => $case->sla_status === 'OVERDUE');
+
+        $webShowHandling = $this->withSession([
+            'user_id' => $this->counselorId,
+            'user_name' => 'Kepala Sekolah Uji',
+            'user_role' => 'PRINCIPAL',
+            'school_npsn' => $this->schoolNpsn,
+        ])->get("/cases/{$handlingCaseNumber}");
+        $webShowHandling->assertOk()->assertViewHas('case', fn ($case) => $case->sla_status === 'WARNING');
+
+        // Jalankan sahabat:sla-scan -> DB resolution_status terupdate ke OVERDUE & WARNING
+        $this->artisan('sahabat:sla-scan')->assertSuccessful();
+        $this->assertSame(
+            'OVERDUE',
+            DB::table('case_slas')->where('case_id', $verifCaseId)->value('resolution_status')
+        );
+        $this->assertSame(
+            'WARNING',
+            DB::table('case_slas')->where('case_id', $handlingCaseId)->value('resolution_status')
+        );
+    }
 }

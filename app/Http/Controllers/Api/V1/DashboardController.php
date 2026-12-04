@@ -2,10 +2,12 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Helpers\SlaCalculator;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 class DashboardController extends Controller
@@ -27,26 +29,10 @@ class DashboardController extends Controller
         $resolved = (clone $casesQuery)->where('status', 'RESOLVED')->count();
         $closed = (clone $casesQuery)->where('status', 'CLOSED')->count();
 
-        // SLA warnings and overdue counts
-        $overdueCount = DB::table('cases')
-            ->join('case_slas', 'cases.id', '=', 'case_slas.case_id')
-            ->where('cases.school_npsn', $schoolNpsn)
-            ->where(function ($q) {
-                $q->where('case_slas.status', 'OVERDUE')
-                    ->orWhere(function ($sub) {
-                        $sub->where('cases.status', 'PENDING_RESPONSE')
-                            ->where('case_slas.response_deadline', '<', now());
-                    });
-            })
-            ->count();
-
-        $warningCount = DB::table('cases')
-            ->join('case_slas', 'cases.id', '=', 'case_slas.case_id')
-            ->where('cases.school_npsn', $schoolNpsn)
-            ->where('cases.status', 'PENDING_RESPONSE')
-            ->where('case_slas.status', '!=', 'OVERDUE')
-            ->whereBetween('case_slas.response_deadline', [now(), now()->addHours(6)])
-            ->count();
+        // SLA warnings and overdue counts menggunakan helper SlaCalculator::effectiveStatus
+        $slaSummary = $this->schoolSlaSnapshot($schoolNpsn);
+        $overdueCount = $slaSummary['overdue'];
+        $warningCount = $slaSummary['warning'];
 
         // Category breakdown
         $categories = (clone $casesQuery)
@@ -59,10 +45,23 @@ class DashboardController extends Controller
         $recentCases = DB::table('cases')
             ->leftJoin('case_slas', 'cases.id', '=', 'case_slas.case_id')
             ->where('cases.school_npsn', $schoolNpsn)
-            ->select('cases.id', 'cases.case_number', 'cases.category', 'cases.risk_level', 'cases.status', 'cases.created_at', 'case_slas.status as sla_status', 'case_slas.response_deadline')
+            ->select(
+                'cases.id',
+                'cases.case_number',
+                'cases.category',
+                'cases.risk_level',
+                'cases.status',
+                'cases.created_at',
+                'case_slas.status as sla_status',
+                'case_slas.response_deadline',
+                'case_slas.initial_response_at',
+                'case_slas.resolution_status',
+                'case_slas.resolution_deadline'
+            )
             ->orderByDesc('cases.created_at')
             ->limit(5)
-            ->get();
+            ->get()
+            ->map(fn (object $item): object => $this->applyEffectiveSummarySla($item));
 
         return response()->json([
             'success' => true,
@@ -172,25 +171,9 @@ class DashboardController extends Controller
             ->distinct('cases.id')
             ->count('cases.id');
 
-        $overdueCount = DB::table('cases')
-            ->join('case_slas', 'cases.id', '=', 'case_slas.case_id')
-            ->where('cases.school_npsn', $schoolNpsn)
-            ->where(function ($q) {
-                $q->where('case_slas.status', 'OVERDUE')
-                    ->orWhere(function ($sub) {
-                        $sub->where('cases.status', 'PENDING_RESPONSE')
-                            ->where('case_slas.response_deadline', '<', now());
-                    });
-            })
-            ->count();
-
-        $warningCount = DB::table('cases')
-            ->join('case_slas', 'cases.id', '=', 'case_slas.case_id')
-            ->where('cases.school_npsn', $schoolNpsn)
-            ->where('cases.status', 'PENDING_RESPONSE')
-            ->where('case_slas.status', '!=', 'OVERDUE')
-            ->whereBetween('case_slas.response_deadline', [now(), now()->addHours(6)])
-            ->count();
+        $slaSummary = $this->schoolSlaSnapshot($schoolNpsn);
+        $overdueCount = $slaSummary['overdue'];
+        $warningCount = $slaSummary['warning'];
 
         $workload = DB::table('cases')
             ->where('school_npsn', $schoolNpsn)
@@ -221,28 +204,7 @@ class DashboardController extends Controller
             ->limit(10)
             ->get();
 
-        $slaAlerts = DB::table('cases')
-            ->join('case_slas', 'cases.id', '=', 'case_slas.case_id')
-            ->where('cases.school_npsn', $schoolNpsn)
-            ->where(function ($q) {
-                $q->where('case_slas.status', 'OVERDUE')
-                    ->orWhere(function ($sub) {
-                        $sub->where('cases.status', 'PENDING_RESPONSE')
-                            ->where('case_slas.response_deadline', '<=', now()->addHours(6));
-                    });
-            })
-            ->select(
-                'cases.case_number',
-                'cases.category',
-                'cases.risk_level',
-                'cases.status',
-                'cases.assigned_to',
-                'case_slas.status as sla_status',
-                'case_slas.response_deadline'
-            )
-            ->orderByDesc('case_slas.response_deadline')
-            ->limit(10)
-            ->get();
+        $slaAlerts = $slaSummary['alerts'];
 
         return response()->json([
             'success' => true,
@@ -261,5 +223,61 @@ class DashboardController extends Controller
                 'sla_alerts' => $slaAlerts,
             ],
         ]);
+    }
+
+    /**
+     * Mengevaluasi ringkasan jumlah OVERDUE, WARNING, dan daftar sla_alerts sekolah melalui SlaCalculator.
+     *
+     * @return array{overdue: int, warning: int, alerts: Collection<int, object>}
+     */
+    private function schoolSlaSnapshot(string $schoolNpsn): array
+    {
+        $now = Carbon::now();
+        $rows = DB::table('cases')
+            ->join('case_slas', 'cases.id', '=', 'case_slas.case_id')
+            ->where('cases.school_npsn', $schoolNpsn)
+            ->select(
+                'cases.case_number',
+                'cases.category',
+                'cases.risk_level',
+                'cases.status',
+                'cases.assigned_to',
+                'case_slas.status as sla_status',
+                'case_slas.response_deadline',
+                'case_slas.initial_response_at',
+                'case_slas.resolution_status',
+                'case_slas.resolution_deadline'
+            )
+            ->orderByDesc('case_slas.response_deadline')
+            ->get()
+            ->map(fn (object $item): object => $this->applyEffectiveSummarySla($item, $now));
+
+        $alerts = $rows
+            ->filter(fn (object $item): bool => in_array($item->sla_status, ['OVERDUE', 'WARNING'], true))
+            ->take(10)
+            ->map(fn (object $item): object => (object) [
+                'case_number' => $item->case_number,
+                'category' => $item->category,
+                'risk_level' => $item->risk_level,
+                'status' => $item->status,
+                'assigned_to' => $item->assigned_to,
+                'sla_status' => $item->sla_status,
+                'response_deadline' => $item->response_deadline,
+            ])
+            ->values();
+
+        return [
+            'overdue' => $rows->where('sla_status', 'OVERDUE')->count(),
+            'warning' => $rows->where('sla_status', 'WARNING')->count(),
+            'alerts' => $alerts,
+        ];
+    }
+
+    private function applyEffectiveSummarySla(object $item, ?Carbon $now = null): object
+    {
+        SlaCalculator::applyEffectiveStatus($item, $now);
+        unset($item->initial_response_at, $item->resolution_status, $item->resolution_deadline);
+
+        return $item;
     }
 }
