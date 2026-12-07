@@ -25,9 +25,10 @@ class AppServiceProvider extends ServiceProvider
     {
         RateLimiter::for('public-reports', function (Request $request): Limit {
             $limit = max(1, (int) config('app.public_report_rate_limit', 10));
+            $routeKey = $request->route()?->getName() ?: $request->path();
 
             return Limit::perMinute($limit)
-                ->by((string) $request->ip())
+                ->by($routeKey.'|'.(string) $request->ip())
                 ->response(function (Request $request, array $headers): JsonResponse {
                     $retryAfter = (int) ($headers['Retry-After'] ?? 60);
 
