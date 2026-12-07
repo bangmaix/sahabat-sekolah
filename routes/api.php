@@ -15,8 +15,8 @@ Route::prefix('v1')->group(function () {
     Route::prefix('public')->group(function () {
         Route::get('/schools', [PublicReportController::class, 'schools']);
         Route::get('/categories', [PublicReportController::class, 'categories']);
-        Route::post('/reports', [PublicReportController::class, 'createReport']);
-        Route::post('/reports/track', [PublicReportController::class, 'trackReport']);
+        Route::post('/reports', [PublicReportController::class, 'createReport'])->middleware('throttle:public-reports');
+        Route::post('/reports/track', [PublicReportController::class, 'trackReport'])->middleware('throttle:public-reports');
         Route::get('/anonymous/{token}/messages', [PublicReportController::class, 'anonymousMessages']);
         Route::post('/anonymous/{token}/messages', [PublicReportController::class, 'sendAnonymousMessage']);
     });
