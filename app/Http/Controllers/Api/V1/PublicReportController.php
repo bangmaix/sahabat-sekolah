@@ -289,6 +289,10 @@ class PublicReportController extends Controller
             ->first();
 
         if ($tokenRow) {
+            if ($tokenRow->expires_at && now()->greaterThan($tokenRow->expires_at)) {
+                return $this->expiredTokenResponse();
+            }
+
             $case = DB::table('cases')
                 ->join('reports', 'cases.report_id', '=', 'reports.id')
                 ->leftJoin('case_slas', 'cases.id', '=', 'case_slas.case_id')
@@ -345,17 +349,11 @@ class PublicReportController extends Controller
      */
     public function anonymousMessages(string $token): JsonResponse
     {
-        $reportToken = DB::table('anonymous_report_tokens')
-            ->where('token_hash', AnonymousTokenHelper::hash($token))
-            ->where('status', true)
-            ->first();
-
-        if (! $reportToken || ($reportToken->expires_at && now()->greaterThan($reportToken->expires_at))) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Token anonim tidak valid atau sudah kedaluwarsa.',
-            ], 404);
+        $resolved = $this->resolveAnonymousTokenOrError($token);
+        if ($resolved instanceof JsonResponse) {
+            return $resolved;
         }
+        $reportToken = $resolved;
 
         DB::table('anonymous_report_tokens')
             ->where('id', $reportToken->id)
@@ -392,17 +390,11 @@ class PublicReportController extends Controller
             'message' => ['required', 'string', 'min:2', 'max:2000'],
         ]);
 
-        $reportToken = DB::table('anonymous_report_tokens')
-            ->where('token_hash', AnonymousTokenHelper::hash($token))
-            ->where('status', true)
-            ->first();
-
-        if (! $reportToken || ($reportToken->expires_at && now()->greaterThan($reportToken->expires_at))) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Token anonim tidak valid atau sudah kedaluwarsa.',
-            ], 404);
+        $resolved = $this->resolveAnonymousTokenOrError($token);
+        if ($resolved instanceof JsonResponse) {
+            return $resolved;
         }
+        $reportToken = $resolved;
 
         $now = now();
         $messageId = DB::table('anonymous_messages')->insertGetId([
@@ -429,6 +421,35 @@ class PublicReportController extends Controller
                 'created_at' => $now->toIso8601String(),
             ],
         ], 201);
+    }
+
+    private function resolveAnonymousTokenOrError(string $token): object
+    {
+        $reportToken = DB::table('anonymous_report_tokens')
+            ->where('token_hash', AnonymousTokenHelper::hash($token))
+            ->where('status', true)
+            ->first();
+
+        if (! $reportToken) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Token anonim tidak valid atau sudah kedaluwarsa.',
+            ], 404);
+        }
+
+        if ($reportToken->expires_at && now()->greaterThan($reportToken->expires_at)) {
+            return $this->expiredTokenResponse();
+        }
+
+        return $reportToken;
+    }
+
+    private function expiredTokenResponse(): JsonResponse
+    {
+        return response()->json([
+            'success' => false,
+            'message' => 'Masa berlaku token anonim (6 bulan) telah berakhir. Silakan hubungi pihak sekolah atau buat laporan baru bila masih membutuhkan pendampingan.',
+        ], 404);
     }
 
     private function statusLabel(string $status): string
