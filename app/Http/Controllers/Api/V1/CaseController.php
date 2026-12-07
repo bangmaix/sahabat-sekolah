@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Helpers\AppStorage;
+use App\Helpers\NotificationHelper;
 use App\Helpers\SlaCalculator;
 use App\Http\Controllers\Controller;
 use App\Mail\CaseEscalatedPrincipalMail;
@@ -284,7 +285,8 @@ class CaseController extends Controller
                 }
 
                 if (function_exists('notifyCounselor')) {
-                    notifyCounselor('STATUS_CHANGED', 'Status kasus diperbarui', $case->case_number.' sekarang '.str_replace('_', ' ', $nextStatus).'.', $case->case_number, 'HIGH');
+                    $notif = NotificationHelper::statusChanged($case->case_number, $nextStatus);
+                    notifyCounselor('STATUS_CHANGED', $notif['title'], $notif['message'], $case->case_number, 'HIGH');
                 }
             }
 
@@ -299,6 +301,11 @@ class CaseController extends Controller
                     'created_at' => $now,
                     'updated_at' => $now,
                 ]);
+
+                if (function_exists('notifyCounselor')) {
+                    $notif = NotificationHelper::noteAdded($case->case_number, $noteType);
+                    notifyCounselor('NOTE_ADDED', $notif['title'], $notif['message'], $case->case_number);
+                }
             }
 
             if ($request->hasFile('document_file')) {
@@ -365,6 +372,11 @@ class CaseController extends Controller
             'created_at' => now(),
             'updated_at' => now(),
         ]);
+
+        if (function_exists('notifyCounselor')) {
+            $notif = NotificationHelper::noteAdded($case->case_number, $data['note_type']);
+            notifyCounselor('NOTE_ADDED', $notif['title'], $notif['message'], $case->case_number);
+        }
 
         return response()->json([
             'success' => true,
@@ -584,6 +596,11 @@ class CaseController extends Controller
             ]
         );
 
+        if (function_exists('notifyCounselor')) {
+            $notif = NotificationHelper::parentInvolvement($case->case_number, $data['status']);
+            notifyCounselor('PARENT_INVOLVEMENT', $notif['title'], $notif['message'], $case->case_number);
+        }
+
         return response()->json([
             'success' => true,
             'message' => 'Pelibatan orang tua berhasil diperbarui.',
@@ -763,7 +780,8 @@ class CaseController extends Controller
             }
 
             if (function_exists('notifyCounselor')) {
-                notifyCounselor('RISK_ASSESSED', 'Penilaian risiko tersimpan', $case->case_number.' memiliki level risiko '.$risk.' dengan skor '.$score.'.', $case->case_number, in_array($risk, ['HIGH', 'CRITICAL'], true) ? 'URGENT' : 'NORMAL');
+                $notif = NotificationHelper::riskAssessed($case->case_number, $risk, $score);
+                notifyCounselor('RISK_ASSESSED', $notif['title'], $notif['message'], $case->case_number, in_array($risk, ['HIGH', 'CRITICAL'], true) ? 'URGENT' : 'NORMAL');
             }
         });
 

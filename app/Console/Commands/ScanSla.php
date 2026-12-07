@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Helpers\NotificationHelper;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -112,9 +113,10 @@ class ScanSla extends Command
                         'reason' => 'SLA respons awal terlewati.', 'escalated_by' => 'Sistem SLA',
                         'created_at' => $now, 'updated_at' => $now,
                     ]);
+                    $escalationNotif = NotificationHelper::slaEscalation($sla->case_number);
                     DB::table('notifications')->insert([
                         'recipient_name' => 'Kepala Sekolah', 'type' => 'SLA_ESCALATION',
-                        'title' => 'SLA overdue memerlukan perhatian', 'message' => $message,
+                        'title' => $escalationNotif['title'], 'message' => $escalationNotif['message'],
                         'priority' => 'URGENT', 'case_number' => $sla->case_number,
                         'created_at' => $now, 'updated_at' => $now,
                     ]);

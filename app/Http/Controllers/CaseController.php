@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Helpers\AConnect;
 use App\Helpers\AppStorage;
+use App\Helpers\NotificationHelper;
 use App\Helpers\SlaCalculator;
 use App\Mail\CaseEscalatedPrincipalMail;
 use App\Models\AcademicPeriod;
@@ -189,7 +190,8 @@ class CaseController extends Controller
         );
 
         auditAction('UPDATE_PARENT_INVOLVEMENT', 'CASE', $case->case_number, ['parent' => $data['parent_name'], 'status' => $data['status']]);
-        notifyCounselor('PARENT_INVOLVEMENT', 'Pelibatan orang tua diperbarui', 'Status pelibatan orang tua pada '.$case->case_number.' menjadi '.$data['status'].'.', $case->case_number);
+        $notif = NotificationHelper::parentInvolvement($case->case_number, $data['status']);
+        notifyCounselor('PARENT_INVOLVEMENT', $notif['title'], $notif['message'], $case->case_number);
 
         return back()->with('success', 'Pelibatan orang tua berhasil diperbarui.');
     }
@@ -445,7 +447,8 @@ class CaseController extends Controller
         ]);
 
         auditAction('CREATE_NOTE', 'CASE', $case->case_number, ['note_type' => $data['note_type']]);
-        notifyCounselor('NOTE_ADDED', 'Catatan kasus ditambahkan', 'Catatan '.strtolower($data['note_type']).' ditambahkan ke '.$caseNumber.'.', $caseNumber);
+        $notif = NotificationHelper::noteAdded($caseNumber, $data['note_type']);
+        notifyCounselor('NOTE_ADDED', $notif['title'], $notif['message'], $caseNumber);
 
         return back()->with('success', 'Catatan kasus berhasil disimpan.');
     }
@@ -494,7 +497,8 @@ class CaseController extends Controller
             }
 
             auditAction('ASSESS_RISK', 'CASE', $case->case_number, ['risk_level' => $risk, 'score' => $score]);
-            notifyCounselor('RISK_ASSESSED', 'Penilaian risiko tersimpan', $case->case_number.' memiliki level risiko '.$risk.' dengan skor '.$score.'.', $case->case_number, in_array($risk, ['HIGH', 'CRITICAL'], true) ? 'URGENT' : 'NORMAL');
+            $notif = NotificationHelper::riskAssessed($case->case_number, $risk, $score);
+            notifyCounselor('RISK_ASSESSED', $notif['title'], $notif['message'], $case->case_number, in_array($risk, ['HIGH', 'CRITICAL'], true) ? 'URGENT' : 'NORMAL');
         });
 
         return back()->with('success', 'Penilaian risiko berhasil disimpan.');
@@ -668,7 +672,8 @@ class CaseController extends Controller
                 ]);
             }
 
-            notifyCounselor('STATUS_CHANGED', 'Status kasus diperbarui', $case->case_number.' sekarang '.str_replace('_', ' ', $data['status']).'.', $case->case_number, 'HIGH');
+            $notif = NotificationHelper::statusChanged($case->case_number, $data['status']);
+            notifyCounselor('STATUS_CHANGED', $notif['title'], $notif['message'], $case->case_number, 'HIGH');
             auditAction('CHANGE_STATUS', 'CASE', $case->case_number, ['status' => $data['status']], ['status' => $case->status]);
         });
 
@@ -767,7 +772,8 @@ class CaseController extends Controller
                         ]);
                     }
 
-                    notifyCounselor('STATUS_CHANGED', 'Status kasus diperbarui', $case->case_number.' sekarang '.str_replace('_', ' ', $data['status']).'.', $case->case_number, 'HIGH');
+                    $notif = NotificationHelper::statusChanged($case->case_number, $data['status']);
+                    notifyCounselor('STATUS_CHANGED', $notif['title'], $notif['message'], $case->case_number, 'HIGH');
                     auditAction('CHANGE_STATUS', 'CASE', $case->case_number, ['status' => $data['status']], ['status' => $case->status]);
                     $messages[] = 'Status berhasil diperbarui.';
                 }
@@ -822,7 +828,8 @@ class CaseController extends Controller
                 ]);
 
                 auditAction('CREATE_NOTE', 'CASE', $case->case_number, ['note_type' => $data['note_type']]);
-                notifyCounselor('NOTE_ADDED', 'Catatan kasus ditambahkan', 'Catatan '.strtolower($data['note_type']).' ditambahkan ke '.$case->case_number.'.', $case->case_number);
+                $notif = NotificationHelper::noteAdded($case->case_number, $data['note_type']);
+                notifyCounselor('NOTE_ADDED', $notif['title'], $notif['message'], $case->case_number);
                 $messages[] = 'Catatan berhasil disimpan.';
             }
 
