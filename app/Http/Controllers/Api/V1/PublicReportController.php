@@ -282,9 +282,9 @@ class PublicReportController extends Controller
 
         $code = trim(strtoupper($data['tracking_code']));
 
-        // Try by anonymous token first (12 characters)
+        // Try by anonymous token first (4 words or legacy 12-char alphanumeric)
         $tokenRow = DB::table('anonymous_report_tokens')
-            ->where('token_hash', hash('sha256', $code))
+            ->where('token_hash', AnonymousTokenHelper::hash($data['tracking_code']))
             ->where('status', true)
             ->first();
 
@@ -345,9 +345,8 @@ class PublicReportController extends Controller
      */
     public function anonymousMessages(string $token): JsonResponse
     {
-        $tokenUpper = strtoupper(trim($token));
         $reportToken = DB::table('anonymous_report_tokens')
-            ->where('token_hash', hash('sha256', $tokenUpper))
+            ->where('token_hash', AnonymousTokenHelper::hash($token))
             ->where('status', true)
             ->first();
 
@@ -393,9 +392,8 @@ class PublicReportController extends Controller
             'message' => ['required', 'string', 'min:2', 'max:2000'],
         ]);
 
-        $tokenUpper = strtoupper(trim($token));
         $reportToken = DB::table('anonymous_report_tokens')
-            ->where('token_hash', hash('sha256', $tokenUpper))
+            ->where('token_hash', AnonymousTokenHelper::hash($token))
             ->where('status', true)
             ->first();
 
