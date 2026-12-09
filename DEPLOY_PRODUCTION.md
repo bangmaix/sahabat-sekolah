@@ -1,0 +1,261 @@
+# Panduan Deployment Produksi — Sahabat Sekolah
+
+Dokumen ini menjadi daftar periksa berurutan untuk penerapan aplikasi backend dan mobile **Sahabat Sekolah** di lingkungan produksi. Seluruh nilai spesifik instansi/server ditandai dengan **`<ISI>`** dan wajib diisi sebelum dijalankan.
+
+---
+
+## 1. Daftar Periksa Berurutan (Checklist)
+
+1. [ ] Siapkan server Linux (PHP 8.3, Composer, Node.js, Nginx, PostgreSQL, Supervisor, Cron) dan sertifikat TLS/HTTPS valid untuk domain `<ISI>`.
+2. [ ] Tarik kode rilis, pasang dependensi produksi (`composer install --no-dev --optimize-autoloader`), dan kompilasi aset web (`npm ci && npm run build`).
+3. [ ] Siapkan `.env` produksi (`APP_ENV=production`, `APP_DEBUG=false`, `TRUSTED_PROXIES=<ISI>`, `PUBLIC_REPORT_RATE_LIMIT=10`, `QUEUE_CONNECTION=database`, storage S3 privat).
+4. [ ] Jalankan `php artisan key:generate` (bila belum ada) dan `php artisan migrate --force`.
+5. [ ] Seed data master kategori saja (jangan jalankan seeder akun demo), lalu buat akun Admin/Dinas/Guru BK/Kepala Sekolah dengan sandi baru yang kuat (`<ISI>`).
+6. [ ] Konfigurasikan Nginx (HTTPS, `client_max_body_size`, header `X-Forwarded-*`), aktifkan cron `schedule:run`, dan jalankan Supervisor untuk `queue:work`.
+7. [ ] Aktifkan pencadangan otomatis PostgreSQL (`pg_dump`) dan bucket S3 privat.
+8. [ ] Buat keystore rilis dan bangun APK/AAB produksi (`applicationId`: `<ISI>`, `API_BASE_URL=https://<ISI>/api/v1`).
+9. [ ] Jalankan seluruh verifikasi pasca-deploy (IP asli di balik proxy, uji kirim + hapus laporan uji, status scheduler & queue).
+
+---
+
+## 2. Konfigurasi Nginx (HTTPS, Unggahan 5 × 10 MB, Proxy Header)
+
+Aplikasi mengizinkan unggahan hingga **5 berkas × 10 MB** per laporan (`50 MB` payload + *overhead* multipart), sehingga `client_max_body_size` disarankan minimal **`60M`**.
+
+```nginx
+server {
+    listen 80;
+    server_name <ISI>;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    server_name <ISI>;
+
+    root <ISI_PATH_APLIKASI>/public;
+    index index.php index.html;
+
+    ssl_certificate     <ISI_PATH_CERT_FULLCHAIN>;
+    ssl_certificate_key <ISI_PATH_PRIVKEY>;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+
+    # Mendukung hingga 5 lampiran x 10 MB + overhead multipart
+    client_max_body_size 60M;
+
+    # Keamanan dasar
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header X-Content-Type-Options "nosniff" always;
+
+    location / {
+        try_files $uri $uri/ /index.php?$query_string;
+    }
+
+    location ~ \.php$ {
+        fastcgi_pass unix:/run/php/php8.3-fpm.sock;
+        fastcgi_param SCRIPT_FILENAME $realpath_root$fastcgi_script_name;
+        include fastcgi_params;
+        fastcgi_read_timeout 120s;
+    }
+
+    location ~ /\.(?!well-known).* {
+        deny all;
+    }
+}
+```
+
+Jika di depan Nginx terdapat **reverse proxy / Cloudflare / load balancer tambahan**, teruskan header berikut pada blok `proxy_pass` upstream:
+
+```nginx
+proxy_set_header Host              $host;
+proxy_set_header X-Real-IP         $remote_addr;
+proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+proxy_set_header X-Forwarded-Proto $scheme;
+```
+
+---
+
+## 3. Contoh `.env` Produksi
+
+```dotenv
+APP_NAME="Sahabat Sekolah"
+APP_ENV=production
+APP_KEY=<ISI>
+APP_DEBUG=false
+APP_URL=https://<ISI>
+
+APP_LOCALE=id
+APP_FALLBACK_LOCALE=id
+
+LOG_CHANNEL=stack
+LOG_STACK=single
+LOG_LEVEL=warning
+
+DB_CONNECTION=pgsql
+DB_HOST=<ISI>
+DB_PORT=5432
+DB_DATABASE=<ISI>
+DB_USERNAME=<ISI>
+DB_PASSWORD=<ISI>
+
+SESSION_DRIVER=database
+SESSION_LIFETIME=120
+SESSION_ENCRYPT=true
+SESSION_SECURE_COOKIE=true
+
+CACHE_STORE=database
+QUEUE_CONNECTION=database
+
+# Keamanan Proxy & Rate Limiter Publik
+# Isi daftar IP/CIDR proxy tepercaya dipisah koma (mis. 127.0.0.1,::1 atau CIDR proxy/Cloudflare).
+# Jangan gunakan * bila origin port masih dapat diakses langsung tanpa firewall proxy.
+TRUSTED_PROXIES=<ISI>
+PUBLIC_REPORT_RATE_LIMIT=10
+
+# Penyimpanan Objek Privat (S3 / MinIO)
+# Saat APP_ENV=production dan FILESYSTEM_DISK=s3, default_private memakai disk s3-private (prefix 'private', visibility private).
+FILESYSTEM_DISK=s3
+FILESYSTEM_PRIVATE_DISK=s3-private
+FILESYSTEM_PUBLIC_DISK=s3-public
+AWS_ACCESS_KEY_ID=<ISI>
+AWS_SECRET_ACCESS_KEY=<ISI>
+AWS_DEFAULT_REGION=us-east-1
+AWS_BUCKET=<ISI>
+AWS_ENDPOINT=<ISI>
+AWS_URL=<ISI>
+AWS_USE_PATH_STYLE_ENDPOINT=true
+
+# Email SMTP (notifikasi & eskalasi)
+MAIL_MAILER=smtp
+MAIL_SCHEME=smtps
+MAIL_HOST=<ISI>
+MAIL_PORT=465
+MAIL_USERNAME=<ISI>
+MAIL_PASSWORD=<ISI>
+MAIL_FROM_ADDRESS="<ISI>"
+MAIL_FROM_NAME="Sahabat Sekolah"
+MAIL_TIMEOUT=15
+```
+
+> Catatan PHP (`php.ini`): setel `upload_max_filesize = 12M`, `post_max_size = 64M`, dan `max_file_uploads = 20` agar 5 berkas × 10 MB tidak ditolak PHP sebelum mencapai Laravel.
+
+---
+
+## 4. Migrasi & Akun Awal (Wajib Sandi Baru)
+
+```bash
+cd <ISI_PATH_APLIKASI>
+composer install --no-dev --optimize-autoloader
+npm ci && npm run build
+
+php artisan migrate --force
+php artisan db:seed --class=BullyingCategorySeeder --force
+php artisan config:cache
+php artisan route:cache
+php artisan view:cache
+```
+
+**Peringatan Keamanan Akun Awal:**
+- **Jangan** menjalankan `DatabaseSeeder` atau `SchoolAccountsSeeder` langsung di produksi apa adanya karena berisi data kasus demo dan sandi uji standar (`GuruBK#2026!`, `Kepsek#2026!`, dll.).
+- Pastikan akun `ADMIN`, `CITY_ADMIN`, `COUNSELOR` (Guru BK), dan `PRINCIPAL` (Kepala Sekolah) dibuat atau diperbarui dengan sandi acak kuat masing-masing (`<ISI>`):
+
+```bash
+php artisan tinker --execute '
+\Illuminate\Support\Facades\DB::table("users")->updateOrInsert(
+    ["email" => "<ISI_EMAIL_ADMIN>"],
+    [
+        "name" => "<ISI_NAMA_ADMIN>",
+        "password" => \Illuminate\Support\Facades\Hash::make("<ISI_SANDI_KUAT_ADMIN>"),
+        "role" => "ADMIN",
+        "status" => "ACTIVE",
+        "email_verified_at" => now(),
+        "created_at" => now(),
+        "updated_at" => now(),
+    ]
+);
+'
+```
+
+---
+
+## 5. Cron Scheduler (`schedule:run`)
+
+Tambahkan entri crontab pada user aplikasi web (`crontab -e -u www-data` atau user deploy `<ISI>`):
+
+```cron
+* * * * * cd <ISI_PATH_APLIKASI> && /usr/bin/php artisan schedule:run >> <ISI_PATH_APLIKASI>/storage/logs/scheduler.log 2>&1
+```
+
+Jadwal aktif di `routes/console.php`:
+- `sahabat:sla-scan` (setiap menit)
+- `sahabat:send-daily-digest` (`07:00`)
+- `sahabat:backup` (`02:00` — untuk SQLite + lokal; produksi PostgreSQL lihat Bagian 7)
+
+---
+
+## 6. Supervisor untuk `queue:work`
+
+Buat berkas `/etc/supervisor/conf.d/sahabat-sekolah-worker.conf`:
+
+```ini
+[program:sahabat-sekolah-worker]
+process_name=%(program_name)s_%(process_num)02d
+command=/usr/bin/php <ISI_PATH_APLIKASI>/artisan queue:work database --sleep=3 --tries=5 --max-time=3600
+autostart=true
+autorestart=true
+stopasgroup=true
+killasgroup=true
+user=<ISI_USER_APP>
+numprocs=1
+redirect_stderr=true
+stdout_logfile=<ISI_PATH_APLIKASI>/storage/logs/worker.log
+stopwaitsecs=3600
+```
+
+Aktifkan:
+
+```bash
+sudo supervisorctl reread
+sudo supervisorctl update
+sudo supervisorctl start sahabat-sekolah-worker:*
+```
+
+---
+
+## 7. Pencadangan Basis Data & Penyimpanan
+
+Karena perintah `sahabat:backup` bawaan menyalin berkas `database.sqlite` dan `storage/app` lokal, lingkungan produksi PostgreSQL + S3 wajib memiliki pencadangan `pg_dump` terjadwal:
+
+```cron
+0 2 * * * pg_dump -U <ISI_DB_USER> -h <ISI_DB_HOST> -Fc <ISI_DB_NAME> | gzip > <ISI_DIR_BACKUP>/sahabat_sekolah_$(date +\%Y\%m\%d_\%H\%M).dump.gz
+```
+
+- Simpan salinan backup di lokasi terpisah dari server utama dengan retensi minimal `<ISI_RETENSI_HARI>` hari dan enkripsi akses ketat (`chmod 700`).
+- Aktifkan backup / versioning pada bucket object storage (`<ISI_BUCKET>`) untuk berkas bukti privat (`private/`) dan foto prestasi (`public/`).
+
+---
+
+## 8. Konfigurasi Build Mobile Produksi
+
+- Tetapkan `applicationId` final: **`<ISI>`** *(nilai proyek saat ini: `id.go.bukittinggikota.sahabatsekolah.mobile`)*.
+- Buat keystore rilis memakai `mobile\tools\make_release_keystore.ps1` lalu bangun APK rilis:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File mobile\tools\build_release.ps1 -ApiBaseUrl "https://<ISI>/api/v1"
+```
+
+---
+
+## 9. Verifikasi Pasca-Deploy
+
+1. **Verifikasi IP Asli di Balik Proxy**:
+   - Dari dua perangkat dengan jaringan/IP publik berbeda (Client A dan Client B), kirim permintaan ke `POST https://<ISI>/api/v1/public/reports/track`:
+     - Kirim 11 permintaan beruntun dari Client A → permintaan ke-11 harus mengembalikan HTTP `429` dengan header `Retry-After`.
+     - Segera kirim 1 permintaan dari Client B pada menit yang sama → **tidak** boleh terkena `429` (membuktikan `TRUSTED_PROXIES` memisahkan per IP asli, bukan IP proxy).
+     - Kirim 1 permintaan `POST https://<ISI>/api/v1/public/reports` dari Client A → **tidak** langsung terkena `429` dari kuota `/track` (membuktikan bucket report dan track terpisah).
+2. **Uji Alur & Pembersihan Laporan Uji**:
+   - Kirim 1 laporan uji melalui `https://<ISI>` / APK rilis, verifikasi status pelacakan dan notifikasi Guru BK muncul, lalu hapus laporan uji tersebut (lihat skrip pembersihan data uji pada repositori) agar DB produksi bersih.
+3. **Cek Scheduler & Queue Hidup**:
+   - `php artisan schedule:list` dan pastikan `storage/logs/scheduler.log` mencatat eksekusi tiap menit (serta `Cache::get('sahabat_sla_last_scan_at')` terisi).
+   - `sudo supervisorctl status` menunjukkan `sahabat-sekolah-worker:sahabat-sekolah-worker_00 RUNNING`.
+   - Periksa tabel `jobs` tidak menumpuk dan `failed_jobs` kosong (`0` baris).
