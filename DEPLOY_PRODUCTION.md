@@ -9,7 +9,7 @@ Dokumen ini menjadi daftar periksa berurutan untuk penerapan aplikasi backend da
 1. [ ] Siapkan server Linux (PHP 8.3, Composer, Node.js, Nginx, PostgreSQL, Supervisor, Cron) dan sertifikat TLS/HTTPS valid untuk domain `<ISI>`.
 2. [ ] Tarik kode rilis, pasang dependensi produksi (`composer install --no-dev --optimize-autoloader`), dan kompilasi aset web (`npm ci && npm run build`).
 3. [ ] Siapkan `.env` produksi (`APP_ENV=production`, `APP_DEBUG=false`, `TRUSTED_PROXIES=<ISI>`, `PUBLIC_REPORT_RATE_LIMIT=10`, `QUEUE_CONNECTION=database`, storage S3 privat).
-4. [ ] Jalankan `php artisan key:generate` (bila belum ada) dan `php artisan migrate --force`.
+4. [ ] Siapkan basis data baru yang kosong, jalankan `php artisan key:generate` (bila belum ada), lalu `php artisan migrate --force` (tanpa seeder demo; skrip pembersihan data uji tidak dipakai di produksi).
 5. [ ] Seed data master kategori saja (jangan jalankan seeder akun demo), lalu buat akun Admin/Dinas/Guru BK/Kepala Sekolah dengan sandi baru yang kuat (`<ISI>`).
 6. [ ] Konfigurasikan Nginx (HTTPS, `client_max_body_size`, header `X-Forwarded-*`), aktifkan cron `schedule:run`, dan jalankan Supervisor untuk `queue:work`.
 7. [ ] Aktifkan pencadangan otomatis PostgreSQL (`pg_dump`) dan bucket S3 privat.
@@ -137,11 +137,17 @@ MAIL_FROM_NAME="Sahabat Sekolah"
 MAIL_TIMEOUT=15
 ```
 
-> Catatan PHP (`php.ini`): setel `upload_max_filesize = 12M`, `post_max_size = 64M`, dan `max_file_uploads = 20` agar 5 berkas × 10 MB tidak ditolak PHP sebelum mencapai Laravel.
+> **Pengaturan `php.ini` Wajib (Selaras dengan Nginx `client_max_body_size 60M`)**:
+> Aplikasi menerima hingga **5 berkas × 10 MB** per laporan, sehingga PHP wajib disetel:
+> - `upload_max_filesize = 12M` *(harus `>= 10M` per berkas)*
+> - `post_max_size = 64M` *(harus `>= 60M` total agar tidak ditolak PHP sebelum mencapai Laravel)*
+> - `max_file_uploads = 20`
 
 ---
 
-## 4. Migrasi & Akun Awal (Wajib Sandi Baru)
+## 4. Migrasi & Akun Awal (Basis Data Baru Tanpa Seeder Demo)
+
+Produksi **wajib dimulai dari basis data baru (kosong)** melalui `migrate`, **tanpa** menjalankan seeder demo dan **skrip pembersihan data uji (`database/scripts/purge_pilot_test_data.sql`) tidak dipakai di produksi**.
 
 ```bash
 cd <ISI_PATH_APLIKASI>
@@ -150,6 +156,7 @@ npm ci && npm run build
 
 php artisan migrate --force
 php artisan db:seed --class=BullyingCategorySeeder --force
+php artisan storage:link   # Bila menggunakan penyimpanan disk lokal 'public'; opsional bila penuh memakai s3-public
 php artisan config:cache
 php artisan route:cache
 php artisan view:cache
@@ -253,8 +260,8 @@ powershell -ExecutionPolicy Bypass -File mobile\tools\build_release.ps1 -ApiBase
      - Kirim 11 permintaan beruntun dari Client A → permintaan ke-11 harus mengembalikan HTTP `429` dengan header `Retry-After`.
      - Segera kirim 1 permintaan dari Client B pada menit yang sama → **tidak** boleh terkena `429` (membuktikan `TRUSTED_PROXIES` memisahkan per IP asli, bukan IP proxy).
      - Kirim 1 permintaan `POST https://<ISI>/api/v1/public/reports` dari Client A → **tidak** langsung terkena `429` dari kuota `/track` (membuktikan bucket report dan track terpisah).
-2. **Uji Alur & Pembersihan Laporan Uji**:
-   - Kirim 1 laporan uji melalui `https://<ISI>` / APK rilis, verifikasi status pelacakan dan notifikasi Guru BK muncul, lalu hapus laporan uji tersebut (lihat skrip pembersihan data uji pada repositori) agar DB produksi bersih.
+2. **Uji Alur & Penanganan Laporan Uji Pasca-Deploy**:
+   - Kirim 1 laporan uji terisolasi melalui `https://<ISI>` / APK rilis, verifikasi status pelacakan dan notifikasi Guru BK muncul, lalu hapus satu baris kasus/laporan uji tersebut secara spesifik *(jangan memakai `purge_pilot_test_data.sql` di produksi — skrip tersebut khusus lingkungan lokal/dev)*.
 3. **Cek Scheduler & Queue Hidup**:
    - `php artisan schedule:list` dan pastikan `storage/logs/scheduler.log` mencatat eksekusi tiap menit (serta `Cache::get('sahabat_sla_last_scan_at')` terisi).
    - `sudo supervisorctl status` menunjukkan `sahabat-sekolah-worker:sahabat-sekolah-worker_00 RUNNING`.
