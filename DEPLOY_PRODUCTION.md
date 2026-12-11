@@ -165,7 +165,7 @@ php artisan view:cache
 **Peringatan Keamanan Akun Awal & Data Master:**
 - **Jangan** menjalankan `DatabaseSeeder` atau `SchoolAccountsSeeder` langsung di produksi apa adanya karena berisi data kasus demo dan sandi uji standar (`GuruBK#2026!`, `Kepsek#2026!`, dll.).
 - Data master SLA (`sla_configurations`), kategori prestasi (`achievement_categories`), tahun ajaran (`academic_periods`), dan RBAC (`roles`/`permissions`) otomatis terisi oleh migrasi, sedangkan daftar sekolah (`/api/v1/public/schools` dan pencarian siswa) bergantung pada API **AConnect** (`ACONNECT_BASE_URL`, `ACONNECT_API_KEY`) karena tabel lokal `schools` sudah dihapus. Pastikan koneksi ke AConnect aktif dari server produksi.
-- **Akun bawaan dari migrasi wajib ditangani:** `php artisan migrate --force` menyisipkan 3 akun bawaan (`admin@sahabat.test` dengan sandi `password`, `dinas@sahabat.test`, dan `ppa@sahabat.test`). Segera hapus (`DELETE` atau nonaktifkan `status = 'INACTIVE'`) atau ganti email serta sandinya sebelum sistem dibuka ke publik.
+- **Akun bawaan dari migrasi dilewati di `production`:** migrasi `000021`, `1027091500`, dan `1027101000` hanya menyisipkan akun demo `@sahabat.test` di non-`production` (melewati penyisipan bila `app()->environment('production')`). Tetap jalankan `php artisan sahabat:check-default-accounts` setelah deploy untuk memastikan tidak ada akun `.test` maupun sandi demo bawaan.
 - Pastikan akun `ADMIN`, `CITY_ADMIN`, `COUNSELOR` (Guru BK), dan `PRINCIPAL` (Kepala Sekolah) dibuat atau diperbarui menggunakan perintah `sahabat:create-user` (kata sandi **diminta lewat prompt tersembunyi** minimal 12 karakter sehingga tidak tercatat di riwayat shell):
 
 ```bash
@@ -299,14 +299,20 @@ powershell -ExecutionPolicy Bypass -File mobile\tools\build_release.ps1 -ApiBase
 
 ## 9. Verifikasi Pasca-Deploy
 
-1. **Verifikasi IP Asli di Balik Proxy**:
+1. **Verifikasi Keamanan Akun Bawaan (Langkah Wajib Pertama)**:
+   - Jalankan di server produksi:
+     ```bash
+     php artisan sahabat:check-default-accounts
+     ```
+   - Perintah harus keluar dengan kode `0` (gagal jika masih ada email berakhiran `@sahabat.test` atau sandi yang cocok dengan sandi demo bawaan).
+2. **Verifikasi IP Asli di Balik Proxy**:
    - Dari dua perangkat dengan jaringan/IP publik berbeda (Client A dan Client B), kirim permintaan ke `POST https://<ISI>/api/v1/public/reports/track`:
      - Kirim 11 permintaan beruntun dari Client A → permintaan ke-11 harus mengembalikan HTTP `429` dengan header `Retry-After`.
      - Segera kirim 1 permintaan dari Client B pada menit yang sama → **tidak** boleh terkena `429` (membuktikan `TRUSTED_PROXIES` memisahkan per IP asli, bukan IP proxy).
      - Kirim 1 permintaan `POST https://<ISI>/api/v1/public/reports` dari Client A → **tidak** langsung terkena `429` dari kuota `/track` (membuktikan bucket report dan track terpisah).
-2. **Uji Alur & Penanganan Laporan Uji Pasca-Deploy**:
+3. **Uji Alur & Penanganan Laporan Uji Pasca-Deploy**:
    - Kirim 1 laporan uji terisolasi melalui `https://<ISI>` / APK rilis, verifikasi status pelacakan dan notifikasi Guru BK muncul, lalu hapus satu baris kasus/laporan uji tersebut secara spesifik *(jangan memakai `purge_pilot_test_data.sql` di produksi — skrip tersebut khusus lingkungan lokal/dev)*.
-3. **Cek Scheduler & Queue Hidup**:
+4. **Cek Scheduler & Queue Hidup**:
    - `php artisan schedule:list` dan pastikan `storage/logs/scheduler.log` mencatat eksekusi tiap menit (serta `Cache::get('sahabat_sla_last_scan_at')` terisi).
    - `sudo supervisorctl status` menunjukkan `sahabat-sekolah-worker:sahabat-sekolah-worker_00 RUNNING`.
    - Periksa tabel `jobs` tidak menumpuk dan `failed_jobs` kosong (`0` baris).
