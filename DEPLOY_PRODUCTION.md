@@ -162,8 +162,10 @@ php artisan route:cache
 php artisan view:cache
 ```
 
-**Peringatan Keamanan Akun Awal:**
+**Peringatan Keamanan Akun Awal & Data Master:**
 - **Jangan** menjalankan `DatabaseSeeder` atau `SchoolAccountsSeeder` langsung di produksi apa adanya karena berisi data kasus demo dan sandi uji standar (`GuruBK#2026!`, `Kepsek#2026!`, dll.).
+- Data master SLA (`sla_configurations`), kategori prestasi (`achievement_categories`), tahun ajaran (`academic_periods`), dan RBAC (`roles`/`permissions`) otomatis terisi oleh migrasi, sedangkan daftar sekolah (`/api/v1/public/schools` dan pencarian siswa) bergantung pada API **AConnect** (`ACONNECT_BASE_URL`, `ACONNECT_API_KEY`) karena tabel lokal `schools` sudah dihapus. Pastikan koneksi ke AConnect aktif dari server produksi.
+- **Akun bawaan dari migrasi wajib ditangani:** `php artisan migrate --force` menyisipkan 3 akun bawaan (`admin@sahabat.test` dengan sandi `password`, `dinas@sahabat.test`, dan `ppa@sahabat.test`). Segera hapus (`DELETE` atau nonaktifkan `status = 'INACTIVE'`) atau ganti email serta sandinya sebelum sistem dibuka ke publik.
 - Pastikan akun `ADMIN`, `CITY_ADMIN`, `COUNSELOR` (Guru BK), dan `PRINCIPAL` (Kepala Sekolah) dibuat atau diperbarui dengan sandi acak kuat masing-masing (`<ISI>`):
 
 ```bash
