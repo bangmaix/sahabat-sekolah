@@ -166,23 +166,20 @@ php artisan view:cache
 - **Jangan** menjalankan `DatabaseSeeder` atau `SchoolAccountsSeeder` langsung di produksi apa adanya karena berisi data kasus demo dan sandi uji standar (`GuruBK#2026!`, `Kepsek#2026!`, dll.).
 - Data master SLA (`sla_configurations`), kategori prestasi (`achievement_categories`), tahun ajaran (`academic_periods`), dan RBAC (`roles`/`permissions`) otomatis terisi oleh migrasi, sedangkan daftar sekolah (`/api/v1/public/schools` dan pencarian siswa) bergantung pada API **AConnect** (`ACONNECT_BASE_URL`, `ACONNECT_API_KEY`) karena tabel lokal `schools` sudah dihapus. Pastikan koneksi ke AConnect aktif dari server produksi.
 - **Akun bawaan dari migrasi wajib ditangani:** `php artisan migrate --force` menyisipkan 3 akun bawaan (`admin@sahabat.test` dengan sandi `password`, `dinas@sahabat.test`, dan `ppa@sahabat.test`). Segera hapus (`DELETE` atau nonaktifkan `status = 'INACTIVE'`) atau ganti email serta sandinya sebelum sistem dibuka ke publik.
-- Pastikan akun `ADMIN`, `CITY_ADMIN`, `COUNSELOR` (Guru BK), dan `PRINCIPAL` (Kepala Sekolah) dibuat atau diperbarui dengan sandi acak kuat masing-masing (`<ISI>`):
+- Pastikan akun `ADMIN`, `CITY_ADMIN`, `COUNSELOR` (Guru BK), dan `PRINCIPAL` (Kepala Sekolah) dibuat atau diperbarui menggunakan perintah `sahabat:create-user` (kata sandi **diminta lewat prompt tersembunyi** minimal 12 karakter sehingga tidak tercatat di riwayat shell):
 
 ```bash
-php artisan tinker --execute '
-\Illuminate\Support\Facades\DB::table("users")->updateOrInsert(
-    ["email" => "<ISI_EMAIL_ADMIN>"],
-    [
-        "name" => "<ISI_NAMA_ADMIN>",
-        "password" => \Illuminate\Support\Facades\Hash::make("<ISI_SANDI_KUAT_ADMIN>"),
-        "role" => "ADMIN",
-        "status" => "ACTIVE",
-        "email_verified_at" => now(),
-        "created_at" => now(),
-        "updated_at" => now(),
-    ]
-);
-'
+# Admin sistem
+php artisan sahabat:create-user --role=ADMIN --name="<ISI_NAMA_ADMIN>" --email="<ISI_EMAIL_ADMIN>"
+
+# Satgas / Instansi Kota (Dinas Pendidikan / UPTD PPA)
+php artisan sahabat:create-user --role=CITY_ADMIN --name="<ISI_NAMA_PETUGAS_KOTA>" --email="<ISI_EMAIL_KOTA>" --school-name="<ISI_NAMA_INSTANSI>"
+
+# Guru BK (COUNSELOR) dan Kepala Sekolah (PRINCIPAL) — wajib --school=<NPSN>
+php artisan sahabat:create-user --role=COUNSELOR --name="<ISI_NAMA_GURU_BK>" --email="<ISI_EMAIL_GURU_BK>" --school="<ISI_NPSN>"
+php artisan sahabat:create-user --role=PRINCIPAL --name="<ISI_NAMA_KEPSEK>" --email="<ISI_EMAIL_KEPSEK>" --school="<ISI_NPSN>"
+
+# Tambahkan --update bila ingin memperbarui akun/sandi yang sudah terdaftar (mis. menimpa akun bawaan migrasi)
 ```
 
 ---
