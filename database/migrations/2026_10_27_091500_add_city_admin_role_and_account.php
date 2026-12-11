@@ -41,20 +41,22 @@ return new class extends Migration
             }
         }
 
-        // 3. Buat / Perbarui Akun Resmi Dinas Pendidikan Kota Bukittinggi (Level 3 Escalation Account)
-        DB::table('users')->updateOrInsert(
-            ['email' => 'dinas@sahabat.test'],
-            [
-                'name' => 'Dinas Pendidikan Kota Bukittinggi',
-                'password' => Hash::make('Dinas#Bkt2026!Secure'),
-                'role' => 'CITY_ADMIN',
-                'school_npsn' => null,
-                'school_name' => 'Dinas Pendidikan & Kebudayaan Kota Bukittinggi',
-                'status' => 'ACTIVE',
-                'created_at' => $now,
-                'updated_at' => $now,
-            ]
-        );
+        // 3. Buat / Perbarui Akun Resmi Dinas Pendidikan Kota Bukittinggi (Level 3 Escalation Account) hanya di non-production
+        if (! app()->environment('production')) {
+            DB::table('users')->updateOrInsert(
+                ['email' => 'dinas@sahabat.test'],
+                [
+                    'name' => 'Dinas Pendidikan Kota Bukittinggi',
+                    'password' => Hash::make('Dinas#Bkt2026!Secure'),
+                    'role' => 'CITY_ADMIN',
+                    'school_npsn' => null,
+                    'school_name' => 'Dinas Pendidikan & Kebudayaan Kota Bukittinggi',
+                    'status' => 'ACTIVE',
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]
+            );
+        }
     }
 
     public function down(): void

@@ -123,4 +123,6 @@ return [
         'store' => env('APP_MAINTENANCE_STORE', 'database'),
     ],
 
+    'public_report_rate_limit' => (int) env('PUBLIC_REPORT_RATE_LIMIT', 10),
+
 ];

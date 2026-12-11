@@ -71,11 +71,14 @@ class AnonymousTokenHelper
 
     /**
      * Menghasilkan hash SHA-256 dari token.
-     * Menggunakan uppercase dan trim agar kompatibel 100% dengan token alfanumerik lama maupun token 4 kata.
+     * Menormalisasi spasi/tanda hubung agar token 4 kata dengan spasi ("kucing biru melompat pagi")
+     * maupun tanda hubung ("kucing-biru-melompat-pagi") serta token alfanumerik lama tetap kompatibel.
      */
     public static function hash(string $token): string
     {
-        return hash('sha256', Str::upper(trim($token)));
+        $normalized = preg_replace('/\s*-\s*|\s+/', '-', trim($token)) ?? trim($token);
+
+        return hash('sha256', Str::upper($normalized));
     }
 
     /**

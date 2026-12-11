@@ -7,6 +7,7 @@ use App\Mail\NewReportCounselorMail;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
 use Tests\TestCase;
 
@@ -23,6 +24,15 @@ class NotificationMailTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+
+        Http::fake([
+            '*/v1/data-sekolah*' => Http::response([
+                'data' => [
+                    ['npsn' => $this->schoolNpsn, 'nama_sekolah' => 'SMP Negeri Uji Bukittinggi'],
+                    ['npsn' => $this->otherSchoolNpsn, 'nama_sekolah' => 'SMP Lain'],
+                ],
+            ], 200),
+        ]);
 
         $now = now();
 
@@ -95,6 +105,7 @@ class NotificationMailTest extends TestCase
             'identity_mode' => 'CONFIDENTIAL',
             'reporter_name' => 'Pelapor Uji',
             'category' => 'Cyberbullying',
+            'subcategory' => 'Ancaman digital',
             'description' => 'Ini kronologi dugaan perundungan yang dilaporkan untuk pengujian email notifikasi.',
         ]);
 

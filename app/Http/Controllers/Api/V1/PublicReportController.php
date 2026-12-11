@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Helpers\AConnect;
+use App\Helpers\AnonymousTokenHelper;
 use App\Helpers\ExifHelper;
 use App\Helpers\SlaCalculator;
 use App\Http\Controllers\Controller;
@@ -12,7 +13,6 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
-use Illuminate\Support\Str;
 
 class PublicReportController extends Controller
 {
@@ -25,10 +25,10 @@ class PublicReportController extends Controller
         $schools = $aConnect->getSekolahList();
 
         if ($schools->isEmpty()) {
-            $schools = DB::table('schools')
-                ->select('npsn', 'nama_sekolah', 'jenjang', 'alamat_jalan', 'status_sekolah')
-                ->orderBy('nama_sekolah')
-                ->get();
+            return response()->json([
+                'success' => false,
+                'message' => 'Layanan daftar sekolah sementara tidak tersedia. Silakan coba lagi beberapa saat.',
+            ], 503, ['Retry-After' => 60]);
         }
 
         return response()->json([
@@ -74,7 +74,7 @@ class PublicReportController extends Controller
             'reporter_name' => ['nullable', 'required_unless:identity_mode,ANONYMOUS', 'string', 'max:255'],
             'reporter_contact' => ['nullable', 'string', 'max:100'],
             'category' => ['required', 'string', 'max:80'],
-            'subcategory' => ['nullable', 'string', 'max:120'],
+            'subcategory' => ['required', 'string', 'max:120'],
             'description' => ['required', 'string', 'min:10', 'max:5000'],
             'evidences' => ['nullable', 'array', 'max:5'],
             'evidences.*' => ['file', 'max:10240', 'mimes:jpg,jpeg,png,webp,pdf,doc,docx,mp4,mov'],
@@ -84,9 +84,28 @@ class PublicReportController extends Controller
             'identity_mode.required' => 'Pilih mode identitas laporan.',
             'reporter_name.required_unless' => 'Nama pelapor wajib diisi jika mode identitas Rahasia atau Terbuka.',
             'category.required' => 'Pilih kategori kejadian perundungan.',
+            'subcategory.required' => 'Pilih bentuk spesifik / subkategori perundungan.',
             'description.required' => 'Ceritakan kronologi kejadian perundungan.',
             'description.min' => 'Cerita kejadian minimal 10 karakter agar informasi laporan cukup jelas.',
         ]);
+
+        $schoolCheck = (new AConnect)->validateSchoolNpsn($data['school_npsn']);
+        if (! $schoolCheck['valid']) {
+            if ($schoolCheck['reason'] === 'service_unavailable') {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Layanan verifikasi sekolah sementara tidak tersedia. Silakan coba beberapa saat lagi.',
+                ], 503, ['Retry-After' => 60]);
+            }
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Sekolah yang dipilih tidak ditemukan dalam daftar resmi.',
+                'errors' => [
+                    'school_npsn' => ['Sekolah yang dipilih tidak ditemukan dalam daftar resmi.'],
+                ],
+            ], 422);
+        }
 
         $result = DB::transaction(function () use ($data, $request) {
             $number = 'SS-'.now()->format('Y').'-'.str_pad((string) ((DB::table('reports')->max('id') ?? 0) + 1), 6, '0', STR_PAD_LEFT);
@@ -107,7 +126,17 @@ class PublicReportController extends Controller
 
             $reportId = DB::table('reports')->insertGetId($reportData);
 
-            $risk = in_array($data['category'], ['Cyberbullying', 'Fisik', 'Perundungan Bernuansa Seksual'], true) ? 'HIGH' : 'MEDIUM';
+            $subcatRisk = ! empty($data['subcategory'])
+                ? DB::table('bullying_subcategories')->where('name', $data['subcategory'])->value('default_risk_level')
+                : null;
+
+            if ($subcatRisk && in_array($subcatRisk, ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'], true)) {
+                $risk = $subcatRisk;
+            } elseif (in_array($data['category'], ['Cyberbullying', 'Cyberbullying (Perundungan Daring)', 'Perundungan Fisik', 'Fisik', 'Perundungan Bernuansa Seksual', 'Pemalakan & Pengompasan'], true)) {
+                $risk = 'HIGH';
+            } else {
+                $risk = 'MEDIUM';
+            }
 
             $caseId = DB::table('cases')->insertGetId([
                 'school_npsn' => $data['school_npsn'],
@@ -172,10 +201,10 @@ class PublicReportController extends Controller
 
             $anonymousToken = null;
             if ($data['identity_mode'] === 'ANONYMOUS') {
-                $anonymousToken = Str::upper(Str::random(12));
+                $anonymousToken = AnonymousTokenHelper::generate();
                 DB::table('anonymous_report_tokens')->insert([
                     'report_id' => $reportId,
-                    'token_hash' => hash('sha256', $anonymousToken),
+                    'token_hash' => AnonymousTokenHelper::hash($anonymousToken),
                     'expires_at' => $now->copy()->addMonths(6),
                     'created_at' => $now,
                     'updated_at' => $now,
@@ -228,7 +257,8 @@ class PublicReportController extends Controller
             if ($recipients->isNotEmpty()) {
                 $schoolName = DB::table('users')
                     ->where('school_npsn', $data['school_npsn'])
-                    ->value('school_name') ?? $data['school_npsn'];
+                    ->whereNotNull('school_name')
+                    ->value('school_name') ?? ($schoolCheck['school_name'] ?: $data['school_npsn']);
 
                 $reportPayload = [
                     'case_number' => $result['case_number'],
@@ -271,13 +301,17 @@ class PublicReportController extends Controller
 
         $code = trim(strtoupper($data['tracking_code']));
 
-        // Try by anonymous token first (12 characters)
+        // Try by anonymous token first (4 words or legacy 12-char alphanumeric)
         $tokenRow = DB::table('anonymous_report_tokens')
-            ->where('token_hash', hash('sha256', $code))
+            ->where('token_hash', AnonymousTokenHelper::hash($data['tracking_code']))
             ->where('status', true)
             ->first();
 
         if ($tokenRow) {
+            if ($tokenRow->expires_at && now()->greaterThan($tokenRow->expires_at)) {
+                return $this->expiredTokenResponse();
+            }
+
             $case = DB::table('cases')
                 ->join('reports', 'cases.report_id', '=', 'reports.id')
                 ->leftJoin('case_slas', 'cases.id', '=', 'case_slas.case_id')
@@ -334,18 +368,11 @@ class PublicReportController extends Controller
      */
     public function anonymousMessages(string $token): JsonResponse
     {
-        $tokenUpper = strtoupper(trim($token));
-        $reportToken = DB::table('anonymous_report_tokens')
-            ->where('token_hash', hash('sha256', $tokenUpper))
-            ->where('status', true)
-            ->first();
-
-        if (! $reportToken || ($reportToken->expires_at && now()->greaterThan($reportToken->expires_at))) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Token anonim tidak valid atau sudah kedaluwarsa.',
-            ], 404);
+        $resolved = $this->resolveAnonymousTokenOrError($token);
+        if ($resolved instanceof JsonResponse) {
+            return $resolved;
         }
+        $reportToken = $resolved;
 
         DB::table('anonymous_report_tokens')
             ->where('id', $reportToken->id)
@@ -382,18 +409,11 @@ class PublicReportController extends Controller
             'message' => ['required', 'string', 'min:2', 'max:2000'],
         ]);
 
-        $tokenUpper = strtoupper(trim($token));
-        $reportToken = DB::table('anonymous_report_tokens')
-            ->where('token_hash', hash('sha256', $tokenUpper))
-            ->where('status', true)
-            ->first();
-
-        if (! $reportToken || ($reportToken->expires_at && now()->greaterThan($reportToken->expires_at))) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Token anonim tidak valid atau sudah kedaluwarsa.',
-            ], 404);
+        $resolved = $this->resolveAnonymousTokenOrError($token);
+        if ($resolved instanceof JsonResponse) {
+            return $resolved;
         }
+        $reportToken = $resolved;
 
         $now = now();
         $messageId = DB::table('anonymous_messages')->insertGetId([
@@ -420,6 +440,35 @@ class PublicReportController extends Controller
                 'created_at' => $now->toIso8601String(),
             ],
         ], 201);
+    }
+
+    private function resolveAnonymousTokenOrError(string $token): object
+    {
+        $reportToken = DB::table('anonymous_report_tokens')
+            ->where('token_hash', AnonymousTokenHelper::hash($token))
+            ->where('status', true)
+            ->first();
+
+        if (! $reportToken) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Token anonim tidak valid atau sudah kedaluwarsa.',
+            ], 404);
+        }
+
+        if ($reportToken->expires_at && now()->greaterThan($reportToken->expires_at)) {
+            return $this->expiredTokenResponse();
+        }
+
+        return $reportToken;
+    }
+
+    private function expiredTokenResponse(): JsonResponse
+    {
+        return response()->json([
+            'success' => false,
+            'message' => 'Masa berlaku token anonim (6 bulan) telah berakhir. Silakan hubungi pihak sekolah atau buat laporan baru bila masih membutuhkan pendampingan.',
+        ], 404);
     }
 
     private function statusLabel(string $status): string

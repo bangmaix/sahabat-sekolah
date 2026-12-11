@@ -3,11 +3,21 @@
 namespace App\Helpers;
 
 use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 
 class AConnect
 {
+    public const SCHOOLS_CACHE_KEY = 'sekolah_list';
+
+    public const SCHOOLS_STALE_CACHE_KEY = 'sekolah_list_stale';
+
+    public const SCHOOLS_MAP_CACHE_KEY = 'sekolah_map';
+
+    private const SCHOOLS_TTL_SECONDS = 3600;
+
     public function __construct(
         protected string $baseUrl = 'https://api.bukittinggikota.go.id/sekolah',
         protected string $apiKey = 'l5j4zTkz3xMV35pSqTkc9Epe800y1BoB'
@@ -47,38 +57,212 @@ class AConnect
         }
     }
 
-    public function getDataSekolah()
+    /**
+     * Mengambil payload mentah daftar sekolah dari AConnect.
+     *
+     * @return array<string, mixed>
+     */
+    public function getDataSekolah(): array
     {
         try {
-            return $this->client()->timeout(5)->get('/v1/data-sekolah')->json() ?? [];
+            $response = $this->client()->timeout(5)->get('/v1/data-sekolah');
+            if (! $response->successful()) {
+                Log::warning('AConnect /v1/data-sekolah mengembalikan status gagal.', [
+                    'status' => $response->status(),
+                ]);
+
+                return [];
+            }
+
+            $json = $response->json();
+
+            return is_array($json) ? $json : [];
         } catch (\Throwable $e) {
+            Log::warning('AConnect /v1/data-sekolah gagal dihubungi: '.$e->getMessage());
+
             return [];
         }
     }
 
     /**
-     * Get a sorted list of school objects.
+     * Memanggil AConnect dan mengembalikan daftar sekolah non-kosong atau null saat gagal/kosong.
+     *
+     * @return list<array<string, mixed>>|null
      */
-    public function getSekolahList()
+    protected function fetchRawSchoolList(): ?array
     {
-        $data = Cache::remember('sekolah_list', 3600, function () {
-            return $this->getDataSekolah()['data'] ?? [];
-        });
+        $payload = $this->getDataSekolah();
+        $rows = $payload['data'] ?? null;
 
-        return collect($data)
+        if (! is_array($rows) || $rows === []) {
+            return null;
+        }
+
+        $normalized = [];
+        foreach ($rows as $row) {
+            if (! is_array($row)) {
+                $row = (array) $row;
+            }
+            $npsn = trim((string) ($row['npsn'] ?? ''));
+            $name = trim((string) ($row['nama_sekolah'] ?? ''));
+            if ($npsn === '' || $name === '') {
+                continue;
+            }
+            $row['npsn'] = $npsn;
+            $row['nama_sekolah'] = $name;
+            $normalized[] = $row;
+        }
+
+        return $normalized !== [] ? $normalized : null;
+    }
+
+    /**
+     * Menyimpan daftar sekolah non-kosong ke cache utama (1 jam) dan cadangan jangka panjang (stale-while-error).
+     *
+     * @param  list<array<string, mixed>>  $rows
+     */
+    protected function storeSchoolCaches(array $rows): void
+    {
+        if ($rows === []) {
+            return;
+        }
+
+        Cache::put(self::SCHOOLS_CACHE_KEY, $rows, self::SCHOOLS_TTL_SECONDS);
+        Cache::forever(self::SCHOOLS_STALE_CACHE_KEY, $rows);
+
+        $map = collect($rows)->pluck('nama_sekolah', 'npsn')->toArray();
+        Cache::put(self::SCHOOLS_MAP_CACHE_KEY, $map, self::SCHOOLS_TTL_SECONDS);
+    }
+
+    /**
+     * Mengubah array sekolah menjadi Collection terurut berdasarkan nama sekolah.
+     *
+     * @param  array<int, array<string, mixed>|object>  $rows
+     * @return Collection<int, object>
+     */
+    protected function toSchoolCollection(array $rows): Collection
+    {
+        return collect($rows)
             ->map(fn ($item) => (object) $item)
             ->sortBy('nama_sekolah')
             ->values();
     }
 
     /**
-     * Get a map of NPSN => nama_sekolah.
+     * Memanaskan cache daftar sekolah langsung dari AConnect tanpa menghapus cadangan stale saat gagal.
+     *
+     * @return Collection<int, object>
      */
-    public function getSekolahMap()
+    public function warmSekolahCache(): Collection
     {
-        return Cache::remember('sekolah_map', 3600, function () {
-            return $this->getSekolahList()->pluck('nama_sekolah', 'npsn')->toArray();
-        });
+        $fresh = $this->fetchRawSchoolList();
+        if ($fresh === null) {
+            return collect();
+        }
+
+        $this->storeSchoolCaches($fresh);
+
+        return $this->toSchoolCollection($fresh);
+    }
+
+    /**
+     * Get a sorted list of school objects with stale-while-error fallback.
+     *
+     * @return Collection<int, object>
+     */
+    public function getSekolahList(): Collection
+    {
+        $cached = Cache::get(self::SCHOOLS_CACHE_KEY);
+        if (is_array($cached) && $cached !== []) {
+            return $this->toSchoolCollection($cached);
+        }
+
+        $fresh = $this->fetchRawSchoolList();
+        if ($fresh !== null) {
+            $this->storeSchoolCaches($fresh);
+
+            return $this->toSchoolCollection($fresh);
+        }
+
+        $stale = Cache::get(self::SCHOOLS_STALE_CACHE_KEY);
+        if (is_array($stale) && $stale !== []) {
+            return $this->toSchoolCollection($stale);
+        }
+
+        return collect();
+    }
+
+    /**
+     * Get a map of NPSN => nama_sekolah with stale-while-error fallback.
+     *
+     * @return array<string, string>
+     */
+    public function getSekolahMap(): array
+    {
+        $cachedMap = Cache::get(self::SCHOOLS_MAP_CACHE_KEY);
+        if (is_array($cachedMap) && $cachedMap !== []) {
+            return $cachedMap;
+        }
+
+        return $this->getSekolahList()
+            ->pluck('nama_sekolah', 'npsn')
+            ->toArray();
+    }
+
+    /**
+     * Memvalidasi NPSN sekolah terhadap cache segar, AConnect live, dan cache stale.
+     *
+     * @return array{valid: bool, school_name: ?string, reason: string}
+     */
+    public function validateSchoolNpsn(string $npsn): array
+    {
+        $normalizedNpsn = trim($npsn);
+        if ($normalizedNpsn === '') {
+            return ['valid' => false, 'school_name' => null, 'reason' => 'not_found'];
+        }
+
+        $cached = Cache::get(self::SCHOOLS_CACHE_KEY);
+        if (is_array($cached) && $cached !== []) {
+            $matched = $this->toSchoolCollection($cached)->firstWhere('npsn', $normalizedNpsn);
+            if ($matched !== null) {
+                return [
+                    'valid' => true,
+                    'school_name' => (string) ($matched->nama_sekolah ?? $normalizedNpsn),
+                    'reason' => 'ok',
+                ];
+            }
+
+            return ['valid' => false, 'school_name' => null, 'reason' => 'not_found'];
+        }
+
+        $fresh = $this->fetchRawSchoolList();
+        if ($fresh !== null) {
+            $this->storeSchoolCaches($fresh);
+            $matched = $this->toSchoolCollection($fresh)->firstWhere('npsn', $normalizedNpsn);
+            if ($matched !== null) {
+                return [
+                    'valid' => true,
+                    'school_name' => (string) ($matched->nama_sekolah ?? $normalizedNpsn),
+                    'reason' => 'ok',
+                ];
+            }
+
+            return ['valid' => false, 'school_name' => null, 'reason' => 'not_found'];
+        }
+
+        $stale = Cache::get(self::SCHOOLS_STALE_CACHE_KEY);
+        if (is_array($stale) && $stale !== []) {
+            $matched = $this->toSchoolCollection($stale)->firstWhere('npsn', $normalizedNpsn);
+            if ($matched !== null) {
+                return [
+                    'valid' => true,
+                    'school_name' => (string) ($matched->nama_sekolah ?? $normalizedNpsn),
+                    'reason' => 'ok',
+                ];
+            }
+        }
+
+        return ['valid' => false, 'school_name' => null, 'reason' => 'service_unavailable'];
     }
 
     /**
