@@ -3,11 +3,25 @@
 namespace Tests\Feature;
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 class PublicReportRateLimitTest extends TestCase
 {
     use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        Http::fake([
+            '*/v1/data-sekolah*' => Http::response([
+                'data' => [
+                    ['npsn' => '10307412', 'nama_sekolah' => 'SMP Negeri Uji Bukittinggi'],
+                ],
+            ], 200),
+        ]);
+    }
 
     public function test_track_report_throttles_eleventh_request_per_minute_per_ip_with_retry_after(): void
     {

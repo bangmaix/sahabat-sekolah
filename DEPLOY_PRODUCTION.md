@@ -305,14 +305,22 @@ powershell -ExecutionPolicy Bypass -File mobile\tools\build_release.ps1 -ApiBase
      php artisan sahabat:check-default-accounts
      ```
    - Perintah harus keluar dengan kode `0` (gagal jika masih ada email berakhiran `@sahabat.test` atau sandi yang cocok dengan sandi demo bawaan).
-2. **Verifikasi IP Asli di Balik Proxy**:
+2. **Panaskan Cache Daftar Sekolah AConnect (Wajib Sebelum Pilot)**:
+   - Daftar sekolah (`/api/v1/public/schools`, form laporan publik `/reports/create`, dan validasi NPSN saat mengirim laporan) bergantung pada API **AConnect**. Aplikasi menyimpan cache utama (1 jam) sekaligus salinan cadangan jangka panjang (`stale-while-error`) agar laporan tetap berjalan bila AConnect sempat lambat atau putus; bila kedua cache kosong saat AConnect mati, endpoint mengembalikan HTTP `503` dengan header `Retry-After`.
+   - Segera panaskan cache setelah deploy (pilih salah satu):
+     ```bash
+     php artisan sahabat:warm-schools-cache
+     # atau via permintaan HTTP publik pertama:
+     curl -sf https://<ISI>/api/v1/public/schools | head -c 200
+     ```
+3. **Verifikasi IP Asli di Balik Proxy**:
    - Dari dua perangkat dengan jaringan/IP publik berbeda (Client A dan Client B), kirim permintaan ke `POST https://<ISI>/api/v1/public/reports/track`:
      - Kirim 11 permintaan beruntun dari Client A → permintaan ke-11 harus mengembalikan HTTP `429` dengan header `Retry-After`.
      - Segera kirim 1 permintaan dari Client B pada menit yang sama → **tidak** boleh terkena `429` (membuktikan `TRUSTED_PROXIES` memisahkan per IP asli, bukan IP proxy).
      - Kirim 1 permintaan `POST https://<ISI>/api/v1/public/reports` dari Client A → **tidak** langsung terkena `429` dari kuota `/track` (membuktikan bucket report dan track terpisah).
-3. **Uji Alur & Penanganan Laporan Uji Pasca-Deploy**:
+4. **Uji Alur & Penanganan Laporan Uji Pasca-Deploy**:
    - Kirim 1 laporan uji terisolasi melalui `https://<ISI>` / APK rilis, verifikasi status pelacakan dan notifikasi Guru BK muncul, lalu hapus satu baris kasus/laporan uji tersebut secara spesifik *(jangan memakai `purge_pilot_test_data.sql` di produksi — skrip tersebut khusus lingkungan lokal/dev)*.
-4. **Cek Scheduler & Queue Hidup**:
+5. **Cek Scheduler & Queue Hidup**:
    - `php artisan schedule:list` dan pastikan `storage/logs/scheduler.log` mencatat eksekusi tiap menit (serta `Cache::get('sahabat_sla_last_scan_at')` terisi).
    - `sudo supervisorctl status` menunjukkan `sahabat-sekolah-worker:sahabat-sekolah-worker_00 RUNNING`.
    - Periksa tabel `jobs` tidak menumpuk dan `failed_jobs` kosong (`0` baris).

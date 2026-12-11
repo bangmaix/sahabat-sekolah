@@ -19,16 +19,24 @@ class ReportController extends Controller
     {
         $schools = (new AConnect)->getSekolahList();
         $selectedNpsn = (string) $request->query('npsn', '');
+        $schoolServiceUnavailable = $schools->isEmpty();
 
-        return view('reports.create', [
+        $view = view('reports.create', [
             'schools' => $schools,
             'selectedNpsn' => $selectedNpsn,
+            'schoolServiceUnavailable' => $schoolServiceUnavailable,
             'categories' => DB::table('bullying_categories')->where('status', true)->orderBy('name')->get()->map(function ($category) {
                 $category->subcategories = DB::table('bullying_subcategories')->where('category_id', $category->id)->where('status', true)->orderBy('name')->get();
 
                 return $category;
             }),
         ]);
+
+        if ($schoolServiceUnavailable) {
+            return response($view, 503, ['Retry-After' => '60']);
+        }
+
+        return $view;
     }
 
     public function inbox(Request $request)
@@ -149,6 +157,22 @@ class ReportController extends Controller
             'evidences.*.max' => 'Ukuran masing-masing file bukti maksimal 10 MB.',
             'evidences.*.mimes' => 'Format file bukti harus berupa foto (JPG, JPEG, PNG) atau dokumen PDF.',
         ]);
+
+        $schoolCheck = (new AConnect)->validateSchoolNpsn($data['school_npsn']);
+        if (! $schoolCheck['valid']) {
+            if ($schoolCheck['reason'] === 'service_unavailable') {
+                $message = 'Layanan verifikasi sekolah sementara tidak tersedia. Silakan coba beberapa saat lagi.';
+                if ($request->expectsJson()) {
+                    return response()->json(['success' => false, 'message' => $message], 503, ['Retry-After' => '60']);
+                }
+
+                return response($message, 503, ['Retry-After' => '60']);
+            }
+
+            return back()->withInput()->withErrors([
+                'school_npsn' => 'Sekolah yang dipilih tidak ditemukan dalam daftar resmi.',
+            ]);
+        }
 
         $caseNumber = DB::transaction(function () use ($data, $request) {
             $number = 'SS-'.now()->format('Y').'-'.str_pad((string) ((DB::table('reports')->max('id') ?? 0) + 1), 6, '0', STR_PAD_LEFT);
@@ -294,8 +318,7 @@ class ReportController extends Controller
                 ->value('school_name');
 
             if (! $schoolName) {
-                $schoolsMap = (new AConnect)->getSekolahMap();
-                $schoolName = $schoolsMap[$data['school_npsn']] ?? 'Sekolah';
+                $schoolName = $schoolCheck['school_name'] ?: 'Sekolah';
             }
 
             $mailData = [

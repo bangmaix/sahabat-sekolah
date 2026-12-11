@@ -43,6 +43,13 @@
                     <div class="form-step">01 <span>/ 01</span></div>
                 </div>
 
+                @if (!empty($schoolServiceUnavailable))
+                    <div class="form-alert error">
+                        <strong>Layanan daftar sekolah sementara tidak tersedia.</strong>
+                        <p style="margin: 4px 0 0;">Server data sekolah sedang mengalami gangguan. Silakan muat ulang halaman ini beberapa saat lagi.</p>
+                    </div>
+                @endif
+
                 @if ($errors->any())
                     <div class="form-alert error">
                         <strong>Periksa kembali isian laporan Anda:</strong>

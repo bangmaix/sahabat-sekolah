@@ -25,10 +25,10 @@ class PublicReportController extends Controller
         $schools = $aConnect->getSekolahList();
 
         if ($schools->isEmpty()) {
-            $schools = DB::table('schools')
-                ->select('npsn', 'nama_sekolah', 'jenjang', 'alamat_jalan', 'status_sekolah')
-                ->orderBy('nama_sekolah')
-                ->get();
+            return response()->json([
+                'success' => false,
+                'message' => 'Layanan daftar sekolah sementara tidak tersedia. Silakan coba lagi beberapa saat.',
+            ], 503, ['Retry-After' => 60]);
         }
 
         return response()->json([
@@ -88,6 +88,24 @@ class PublicReportController extends Controller
             'description.required' => 'Ceritakan kronologi kejadian perundungan.',
             'description.min' => 'Cerita kejadian minimal 10 karakter agar informasi laporan cukup jelas.',
         ]);
+
+        $schoolCheck = (new AConnect)->validateSchoolNpsn($data['school_npsn']);
+        if (! $schoolCheck['valid']) {
+            if ($schoolCheck['reason'] === 'service_unavailable') {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Layanan verifikasi sekolah sementara tidak tersedia. Silakan coba beberapa saat lagi.',
+                ], 503, ['Retry-After' => 60]);
+            }
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Sekolah yang dipilih tidak ditemukan dalam daftar resmi.',
+                'errors' => [
+                    'school_npsn' => ['Sekolah yang dipilih tidak ditemukan dalam daftar resmi.'],
+                ],
+            ], 422);
+        }
 
         $result = DB::transaction(function () use ($data, $request) {
             $number = 'SS-'.now()->format('Y').'-'.str_pad((string) ((DB::table('reports')->max('id') ?? 0) + 1), 6, '0', STR_PAD_LEFT);
@@ -239,7 +257,8 @@ class PublicReportController extends Controller
             if ($recipients->isNotEmpty()) {
                 $schoolName = DB::table('users')
                     ->where('school_npsn', $data['school_npsn'])
-                    ->value('school_name') ?? $data['school_npsn'];
+                    ->whereNotNull('school_name')
+                    ->value('school_name') ?? ($schoolCheck['school_name'] ?: $data['school_npsn']);
 
                 $reportPayload = [
                     'case_number' => $result['case_number'],
