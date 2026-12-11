@@ -230,14 +230,59 @@ sudo supervisorctl start sahabat-sekolah-worker:*
 
 ## 7. Pencadangan Basis Data & Penyimpanan
 
-Karena perintah `sahabat:backup` bawaan menyalin berkas `database.sqlite` dan `storage/app` lokal, lingkungan produksi PostgreSQL + S3 wajib memiliki pencadangan `pg_dump` terjadwal:
+Karena perintah `sahabat:backup` bawaan menyalin berkas `database.sqlite` dan `storage/app` lokal, lingkungan produksi PostgreSQL + S3 wajib memiliki pencadangan `pg_dump` terjadwal.
+
+### Kredensial Otomatis Cron (`~/.pgpass` dengan `chmod 600`)
+
+Agar `pg_dump` dan `pg_restore` di cron berjalan tanpa prompt interaktif dan **tanpa** menaruh sandi di baris perintah (`PGPASSWORD=...` terlihat pada `ps`), buat berkas `.pgpass` di direktori home user pelaksana cron (mis. `/home/<ISI_USER_APP>/.pgpass` atau `/root/.pgpass`):
+
+```bash
+# Format: hostname:port:database:username:password
+cat <<'EOF' > ~/.pgpass
+<ISI_DB_HOST>:<ISI_DB_PORT>:<ISI_DB_NAME>:<ISI_DB_USER>:<ISI_DB_PASSWORD>
+EOF
+chmod 600 ~/.pgpass
+```
+
+> PostgreSQL menolak membaca `.pgpass` apabila izin berkas lebih longgar dari `0600` (`chmod 600 ~/.pgpass` wajib).
 
 ```cron
-0 2 * * * pg_dump -U <ISI_DB_USER> -h <ISI_DB_HOST> -Fc <ISI_DB_NAME> | gzip > <ISI_DIR_BACKUP>/sahabat_sekolah_$(date +\%Y\%m\%d_\%H\%M).dump.gz
+0 2 * * * pg_dump -U <ISI_DB_USER> -h <ISI_DB_HOST> -p <ISI_DB_PORT> -Fc <ISI_DB_NAME> -f <ISI_DIR_BACKUP>/sahabat_sekolah_$(date +\%Y\%m\%d_\%H\%M).dump
 ```
 
 - Simpan salinan backup di lokasi terpisah dari server utama dengan retensi minimal `<ISI_RETENSI_HARI>` hari dan enkripsi akses ketat (`chmod 700`).
 - Aktifkan backup / versioning pada bucket object storage (`<ISI_BUCKET>`) untuk berkas bukti privat (`private/`) dan foto prestasi (`public/`).
+
+### Prosedur Uji Pemulihan (Restore Verification)
+
+Lakukan uji pemulihan secara berkala ke **basis data kosong baru** (jangan menimpa DB produksi aktif):
+
+```bash
+# 1. Buat basis data kosong untuk uji pemulihan
+createdb -h <ISI_DB_HOST> -p <ISI_DB_PORT> -U <ISI_DB_USER> sahabat_restore_verify
+
+# 2. Pulihkan dari berkas dump kustom (-Fc)
+pg_restore -h <ISI_DB_HOST> -p <ISI_DB_PORT> -U <ISI_DB_USER> -d sahabat_restore_verify --no-owner --no-privileges <ISI_DIR_BACKUP>/sahabat_sekolah_TERBARU.dump
+
+# 3. Bandingkan jumlah baris tabel utama antara DB sumber dan DB hasil restore
+for db in "<ISI_DB_NAME>" "sahabat_restore_verify"; do
+  echo "=== $db ==="
+  psql -h <ISI_DB_HOST> -p <ISI_DB_PORT> -U <ISI_DB_USER> -d "$db" -c "
+    SELECT 'users' AS tbl, count(*) FROM users UNION ALL
+    SELECT 'cases', count(*) FROM cases UNION ALL
+    SELECT 'reports', count(*) FROM reports UNION ALL
+    SELECT 'case_notes', count(*) FROM case_notes UNION ALL
+    SELECT 'notifications', count(*) FROM notifications UNION ALL
+    SELECT 'bullying_categories', count(*) FROM bullying_categories UNION ALL
+    SELECT 'sla_configurations', count(*) FROM sla_configurations UNION ALL
+    SELECT 'achievement_categories', count(*) FROM achievement_categories UNION ALL
+    SELECT 'student_achievements', count(*) FROM student_achievements;
+  "
+done
+
+# 4. Bersihkan basis data sementara setelah hasil cocok 100%
+dropdb -h <ISI_DB_HOST> -p <ISI_DB_PORT> -U <ISI_DB_USER> sahabat_restore_verify
+```
 
 ---
 
